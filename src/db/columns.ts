@@ -1,0 +1,44 @@
+import { DataTypes, Sequelize, type ModelAttributeColumnOptions } from 'sequelize';
+
+/**
+ * Column helpers shared by all models.
+ *
+ * Rules for models (because the schema is managed with sync({ alter: true })):
+ * - Every column that exists in the DB MUST be declared in its model, or alter will DROP it.
+ *   (The AI developer adds `questions.embedding` to the Question model, not only in SQL.)
+ * - Do NOT use `unique: true` on attributes (alter re-adds duplicate constraints each boot).
+ *   Put unique/partial/GIN/GiST indexes and CHECK constraints in src/db/bootstrap.sql.
+ * - Do NOT use DataTypes.ENUM; use TEXT + a CHECK in bootstrap.sql + zod/isIn validation.
+ */
+
+export const LTREE = 'LTREE';
+
+export const uuidPk = (): ModelAttributeColumnOptions => ({
+  type: DataTypes.UUID,
+  primaryKey: true,
+  allowNull: false,
+  defaultValue: Sequelize.literal('gen_random_uuid()'),
+});
+
+export const fk = (
+  table: string,
+  opts: { allowNull?: boolean; onDelete?: 'CASCADE' | 'SET NULL' | 'RESTRICT' | 'NO ACTION' } = {},
+): ModelAttributeColumnOptions => ({
+  type: DataTypes.UUID,
+  allowNull: opts.allowNull ?? false,
+  references: { model: table, key: 'id' },
+  onDelete: opts.onDelete ?? 'NO ACTION',
+  onUpdate: 'NO ACTION',
+});
+
+export const timestampNow = (): ModelAttributeColumnOptions => ({
+  type: DataTypes.DATE, // timestamptz on Postgres
+  allowNull: false,
+  defaultValue: Sequelize.literal('now()'),
+});
+
+export const textArray = (defaultValue: string[] = []): ModelAttributeColumnOptions => ({
+  type: DataTypes.ARRAY(DataTypes.TEXT),
+  allowNull: false,
+  defaultValue,
+});

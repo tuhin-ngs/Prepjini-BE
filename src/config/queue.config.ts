@@ -1,0 +1,39 @@
+import { Queue, type JobsOptions } from 'bullmq';
+import { bullConnectionOptions } from './redis';
+import { env } from './env';
+
+/**
+ * Queue names. The AI developer adds `generation` / `verification` here (one line each)
+ * and registers processors in src/workers/registry.ts.
+ */
+export const QUEUE_NAMES = {
+  email: 'email',
+} as const;
+export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
+
+export const BULL_PREFIX = `${env.REDIS_KEY_PREFIX}bull`;
+
+// Same defaults as LearnJini-BE queue.config.ts.
+export const defaultJobOptions: JobsOptions = {
+  attempts: 3,
+  backoff: { type: 'exponential', delay: 5000 },
+  removeOnComplete: { age: 24 * 3600 },
+  removeOnFail: { age: 7 * 24 * 3600 },
+};
+
+// Queues are created lazily so that importing this file never opens a Redis connection.
+const queues = new Map<string, Queue>();
+
+export const getQueue = (name: QueueName): Queue => {
+  let q = queues.get(name);
+  if (!q) {
+    q = new Queue(name, { connection: bullConnectionOptions, prefix: BULL_PREFIX, defaultJobOptions });
+    queues.set(name, q);
+  }
+  return q;
+};
+
+export const closeQueues = async () => {
+  await Promise.allSettled([...queues.values()].map((q) => q.close()));
+  queues.clear();
+};

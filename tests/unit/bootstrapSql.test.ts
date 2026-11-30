@@ -1,0 +1,45 @@
+import fs from 'fs';
+import path from 'path';
+import { describe, expect, it } from 'vitest';
+import {
+  BLOOM_LEVELS,
+  LANGUAGES,
+  QUESTION_SOURCES,
+  QUESTION_STATUSES,
+  REPORT_REASONS,
+  REPORT_STATUSES,
+  REVIEW_ACTIONS,
+  ROLES,
+  TAXONOMY_LEVELS,
+  TAXONOMY_STATUSES,
+  USER_STATUSES,
+  sqlList,
+} from '../../src/shared/enums';
+
+// Keeps the CHECK constraints in bootstrap.sql in sync with the TypeScript enums.
+const sql = fs.readFileSync(path.resolve(__dirname, '../../src/db/bootstrap.sql'), 'utf8');
+
+describe('bootstrap.sql CHECK lists match src/shared/enums.ts', () => {
+  it.each([
+    ['users.role', `role IN (${sqlList(ROLES)})`],
+    ['users.preferred_language', `preferred_language IN (${sqlList(LANGUAGES)})`],
+    ['users.status', `status IN (${sqlList(USER_STATUSES)})`],
+    ['taxonomy.level', `level IN (${sqlList(TAXONOMY_LEVELS)})`],
+    ['taxonomy.status', `status IN (${sqlList(TAXONOMY_STATUSES)})`],
+    ['questions.language', `language IN (${sqlList(LANGUAGES)})`],
+    ['questions.bloom_level', `bloom_level IN (${sqlList(BLOOM_LEVELS)})`],
+    ['questions.source', `source IN (${sqlList(QUESTION_SOURCES)})`],
+    ['questions.status', `status IN (${sqlList(QUESTION_STATUSES)})`],
+    ['question_reviews.action', `action IN (${sqlList(REVIEW_ACTIONS)})`],
+    ['question_reports.reason', `reason IN (${sqlList(REPORT_REASONS)})`],
+    ['question_reports.status', `status IN (${sqlList(REPORT_STATUSES)})`],
+  ])('%s', (_name, expected) => {
+    expect(sql).toContain(expected);
+  });
+
+  it('every DDL statement is idempotent', () => {
+    const creates = sql.match(/^\s*CREATE (UNIQUE )?INDEX (?!IF NOT EXISTS)/gm);
+    expect(creates).toBeNull();
+    expect(sql).not.toMatch(/^\s*CREATE TABLE/m);
+  });
+});

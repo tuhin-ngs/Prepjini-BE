@@ -1,0 +1,10 @@
+node_modules/
+build/
+logs/
+coverage/
+.env
+.env.*
+!.env.example
+!.env.test.example
+*.log
+pnpm-lock.yaml

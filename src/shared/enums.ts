@@ -1,0 +1,59 @@
+// Single source of truth for enum-like values. DB CHECK constraints (src/db/bootstrap.sql)
+// and zod schemas must use these exact lists (spec §5).
+
+export const ROLES = ['super_admin', 'content_admin', 'teacher', 'student'] as const;
+export type Role = (typeof ROLES)[number];
+
+export const LANGUAGES = ['en', 'hi', 'sa'] as const;
+export type Language = (typeof LANGUAGES)[number];
+
+export const USER_STATUSES = ['active', 'suspended', 'deleted'] as const;
+export type UserStatus = (typeof USER_STATUSES)[number];
+
+export const TAXONOMY_LEVELS = ['subject', 'chapter', 'topic', 'subtopic'] as const;
+export type TaxonomyLevel = (typeof TAXONOMY_LEVELS)[number];
+
+export const TAXONOMY_STATUSES = ['proposed', 'active', 'archived'] as const;
+export type TaxonomyStatus = (typeof TAXONOMY_STATUSES)[number];
+
+export const DIFFICULTIES = [1, 2, 3] as const;
+export type Difficulty = (typeof DIFFICULTIES)[number];
+
+export const BLOOM_LEVELS = ['remember', 'understand', 'apply', 'analyse', 'evaluate'] as const;
+export type BloomLevel = (typeof BLOOM_LEVELS)[number];
+
+export const QUESTION_SOURCES = ['ai', 'teacher', 'import'] as const;
+export type QuestionSource = (typeof QUESTION_SOURCES)[number];
+
+export const QUESTION_STATUSES = [
+  'generated',
+  'needs_review',
+  'auto_verified',
+  'published',
+  'rejected',
+  'retired',
+] as const;
+export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
+
+export const REVIEW_ACTIONS = ['approve', 'reject', 'edit', 'admin_verify', 'retire', 'restore'] as const;
+export type ReviewAction = (typeof REVIEW_ACTIONS)[number];
+
+export const REPORT_REASONS = [
+  'wrong_answer',
+  'multiple_correct',
+  'unclear',
+  'typo',
+  'out_of_syllabus',
+  'offensive',
+  'other',
+] as const;
+export type ReportReason = (typeof REPORT_REASONS)[number];
+
+export const REPORT_STATUSES = ['open', 'resolved', 'dismissed'] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
+export const CONTENT_FORMATS = ['md_katex_v1'] as const;
+
+/** Helper for SQL CHECK lists: `'a','b','c'` */
+export const sqlList = (values: readonly (string | number)[]) =>
+  values.map((v) => (typeof v === 'number' ? String(v) : `'${v}'`)).join(',');
