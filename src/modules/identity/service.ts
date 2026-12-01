@@ -89,6 +89,11 @@ export const resolveAuthUser = async (token: string): Promise<Express.AuthUser> 
   };
 };
 
+// ---------------------------------------------------------------- tenants (for other modules)
+/** True if the tenant is the Prepjini platform tenant (platform staff, not a school). */
+export const isPlatformTenant = async (tenantId: string): Promise<boolean> =>
+  (await repo.getPlatformTenant()).id === tenantId;
+
 // ---------------------------------------------------------------- auth flows
 /** Student self-signup into the platform tenant. Teachers/admins are created by an admin. */
 export const signup = async (input: SignupBody, ip?: string) => {

@@ -15,17 +15,12 @@ import { sequelize } from '../src/config/db.config';
 import { closeDb, initDb, models } from '../src/db';
 import { audit } from '../src/modules/admin/audit.service';
 import { normalizeGrades, unionGrades } from '../src/modules/taxonomy/grades';
+import { slugify } from '../src/modules/taxonomy/slug';
+import { invalidateTreeCache } from '../src/modules/taxonomy/service';
+import { closeRedis, connectRedis } from '../src/config/redis';
 import type { Language, TaxonomyLevel } from '../src/shared/enums';
 
 const { Tenant, User, TaxonomyNode } = models;
-
-/** ltree labels allow only [A-Za-z0-9_]. */
-export const slugify = (name: string) =>
-  name
-    .normalize('NFKD')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
 
 interface SeedNode {
   name: string;
@@ -266,10 +261,21 @@ const main = async () => {
   });
 };
 
+/** A running API caches the tree for up to an hour; drop it so seeded nodes show up at once. */
+const clearTreeCache = async () => {
+  try {
+    await connectRedis();
+    await invalidateTreeCache();
+  } catch (err) {
+    logger.warn(`[seed] could not clear the taxonomy cache (is Redis running?): ${(err as Error).message}`);
+  }
+};
+
 main()
+  .then(clearTreeCache)
   .then(() => logger.info('[seed] done'))
   .catch((err: Error) => {
     logger.error(`[seed] failed: ${err.message}`, { stack: err.stack });
     process.exitCode = 1;
   })
-  .finally(() => closeDb());
+  .finally(() => Promise.allSettled([closeDb(), closeRedis()]));

@@ -5,6 +5,8 @@ import { pingDb } from './db';
 import { pingRedis } from './config/redis';
 import { sendSuccess } from './shared/response';
 import { adminUsersRouter, authRouter } from './modules/identity/routes';
+import { taxonomyRouter } from './modules/taxonomy/routes';
+import { bucketsRouter, questionsRouter, reviewQueueRouter } from './modules/questionbank/routes';
 
 /** Everything under /api/v1. Each module exports its routers; mount them here. */
 export const apiRouter = Router();
@@ -32,5 +34,8 @@ docRoute({
 // ---- modules ----
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/admin/users', adminUsersRouter);
-// S1: apiRouter.use('/taxonomy', taxonomyRouter); apiRouter.use('/questions', questionsRouter); ...
+apiRouter.use('/taxonomy', taxonomyRouter);
+apiRouter.use('/questions', questionsRouter);
+apiRouter.use('/review-queue', reviewQueueRouter);
+apiRouter.use('/buckets', bucketsRouter);
 // AI dev: apiRouter.use('/generation', generationRouter);

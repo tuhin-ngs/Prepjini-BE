@@ -1,10 +1,11 @@
 /**
- * Content helpers (BE-plan §4 S1, built by the BE dev, used by the AI dev):
- *   sanitizeMd, validateKatex, normalize, contentHash, devanagariRatio
- *
- * Only `normalize` is needed before S1; the rest land with the question bank module.
+ * Content helpers for md_katex_v1 question text (spec §7.1, BE-plan §4 S1).
+ * Built by the BE dev; used by the question bank and by the AI dev's static checks.
+ * Import from here: `import { sanitizeMd, validateKatex, ... } from '../../content'`.
  */
-
-/** NFC, trim, case-fold and collapse whitespace (spec §5 + §6.6). Used for dedupe and hashing. */
-export const normalize = (text: string): string =>
-  text.normalize('NFC').trim().toLocaleLowerCase('en').replace(/\s+/g, ' ');
+export { splitMath, joinSegments, type Segment, type SplitResult } from './math';
+export { sanitizeMd } from './sanitize';
+export { validateKatex, type KatexError, type KatexResult } from './katex';
+export { normalize } from './normalize';
+export { contentHash } from './hash';
+export { scriptRatio, devanagariRatio, type ScriptRatio } from './script';

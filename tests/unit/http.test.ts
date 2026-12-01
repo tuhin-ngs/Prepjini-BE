@@ -59,6 +59,18 @@ describe('HTTP envelope and error handling', () => {
         '/api/v1/auth/me',
         '/api/v1/admin/users',
         '/api/v1/admin/users/{id}',
+        '/api/v1/taxonomy/tree',
+        '/api/v1/taxonomy/search',
+        '/api/v1/taxonomy/nodes',
+        '/api/v1/taxonomy/nodes/{id}',
+        '/api/v1/questions',
+        '/api/v1/questions/{id}',
+        '/api/v1/questions/{id}/review',
+        '/api/v1/questions/review/bulk',
+        '/api/v1/questions/{id}/reports',
+        '/api/v1/questions/reports/{id}',
+        '/api/v1/review-queue',
+        '/api/v1/buckets/{subtopicId}/health',
       ]),
     );
   });
