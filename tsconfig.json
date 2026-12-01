@@ -1,8 +1,8 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "commonjs",
-    "moduleResolution": "node",
+    "module": "node16",
+    "moduleResolution": "node16",
     "lib": ["ES2022"],
     "outDir": "build",
     "rootDir": ".",
@@ -20,5 +20,5 @@
     "files": true,
     "transpileOnly": true
   },
-  "include": ["src/**/*.ts", "seeders/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]
+  "include": ["src/**/*.ts", "seeders/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "vitest.config.mts"]
 }

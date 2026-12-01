@@ -54,7 +54,7 @@ Each config file belongs to one tool, which reads it on start-up.
 | `nodemon.json`                       | `npm run dev` auto-restart: watches `src/` and `.env` (`.ts`, `.json`, `.sql`), ignores test files         | Dev only                             |
 | `.prettierrc` / `.prettierignore`    | Shared code formatting (`npm run format`) / paths Prettier must not touch                                  | No: keeps both devs' code consistent |
 | `eslint.config.js`                   | Linting (`npm run lint`), including the rule that a module can't import another module's `repo`            | No: enforces module boundaries       |
-| `vitest.config.ts`                   | Test projects: `unit` (no DB/Redis) and `integration` (real DB/Redis from `.env.test`, one file at a time) | Tests only                           |
+| `vitest.config.mts`                  | Test projects: `unit` (no DB/Redis) and `integration` (real DB/Redis from `.env.test`, one file at a time) | Tests only                           |
 | `.env` / `.env.test`                 | Real settings and secrets for dev / for `npm run test:int` (**never committed**)                           | Yes / tests                          |
 | `.env.example` / `.env.test.example` | Committed templates to copy into the two files above                                                       | No                                   |
 | `.gitignore`                         | Keeps `.env*` secrets, `node_modules/`, `build/` and `logs/` out of git                                    | No                                   |
