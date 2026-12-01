@@ -76,6 +76,19 @@ describe('schema bootstrap', () => {
     );
     expect(rows).toHaveLength(6);
   });
+
+  it('ids are UUID v7: from Node on create, and from the DB default on raw SQL inserts', async () => {
+    const V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    expect(platformTenantId).toMatch(V7);
+
+    const [[raw]] = (await sequelize.query(
+      `INSERT INTO tenants (name, slug) VALUES ('Raw SQL', 'raw-sql') RETURNING id`,
+    )) as [{ id: string }[], unknown];
+    expect(raw!.id).toMatch(V7);
+    const ms = parseInt(raw!.id.replace(/-/g, '').slice(0, 12), 16);
+    expect(Math.abs(Date.now() - ms)).toBeLessThan(60_000);
+    await sequelize.query(`DELETE FROM tenants WHERE id = :id`, { replacements: { id: raw!.id } });
+  });
 });
 
 describe('auth', () => {

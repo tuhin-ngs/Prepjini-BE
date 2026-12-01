@@ -25,6 +25,39 @@ BEGIN
   END IF;
 END $$;
 
+-- ---------- UUID v7 ids ----------
+-- PG17 has no built-in uuidv7() (PG18 does: then make this function body `SELECT uuidv7()`).
+-- Takes a random v4 UUID, overwrites the first 48 bits with the unix-ms timestamp, and flips
+-- the version nibble from 4 to 7 (RFC 9562). The variant bits from v4 are already correct.
+CREATE OR REPLACE FUNCTION pj_uuidv7() RETURNS uuid
+LANGUAGE sql VOLATILE PARALLEL SAFE AS $$
+  SELECT encode(
+    set_bit(
+      set_bit(
+        overlay(uuid_send(gen_random_uuid())
+                PLACING substring(int8send(floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) FROM 3)
+                FROM 1 FOR 6),
+        52, 1),
+      53, 1),
+    'hex')::uuid
+$$;
+
+-- The app generates ids in Node; this DB default is for rows inserted with raw SQL / pgAdmin.
+-- sync({alter}) drops a default it doesn't know about, so re-apply it to every uuid `id` column
+-- on each boot (also covers tables added later, e.g. the AI developer's generation_jobs).
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT c.table_name FROM information_schema.columns c
+    JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+    WHERE c.table_schema = 'public' AND c.column_name = 'id' AND c.data_type = 'uuid'
+      AND t.table_type = 'BASE TABLE'
+  LOOP
+    EXECUTE format('ALTER TABLE %I ALTER COLUMN id SET DEFAULT pj_uuidv7()', r.table_name);
+  END LOOP;
+END $$;
+
 -- ---------- tenants ----------
 CREATE UNIQUE INDEX IF NOT EXISTS tenants_slug_uq ON tenants (slug);
 CREATE UNIQUE INDEX IF NOT EXISTS tenants_one_platform_uq ON tenants (is_platform) WHERE is_platform;

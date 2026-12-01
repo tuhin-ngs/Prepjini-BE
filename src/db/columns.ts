@@ -1,4 +1,5 @@
 import { DataTypes, Sequelize, type ModelAttributeColumnOptions } from 'sequelize';
+import { newId } from '../shared/ids';
 
 /**
  * Column helpers shared by all models.
@@ -13,11 +14,16 @@ import { DataTypes, Sequelize, type ModelAttributeColumnOptions } from 'sequeliz
 
 export const LTREE = 'LTREE';
 
+/**
+ * UUID v7 primary key. Sequelize fills it in Node (newId) on build/create/bulkCreate.
+ * A JS-function default is not written to the DB schema by sync, so bootstrap.sql sets
+ * `DEFAULT pj_uuidv7()` on every uuid `id` column after sync (covers raw SQL inserts).
+ */
 export const uuidPk = (): ModelAttributeColumnOptions => ({
   type: DataTypes.UUID,
   primaryKey: true,
   allowNull: false,
-  defaultValue: Sequelize.literal('gen_random_uuid()'),
+  defaultValue: newId,
 });
 
 export const fk = (

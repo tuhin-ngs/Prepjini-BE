@@ -9,7 +9,9 @@ module.exports = tseslint.config(
   ...tseslint.configs.recommended,
   prettier,
   {
-    languageOptions: { globals: { require: 'readonly', module: 'writable', process: 'readonly', __dirname: 'readonly' } },
+    languageOptions: {
+      globals: { require: 'readonly', module: 'writable', process: 'readonly', __dirname: 'readonly' },
+    },
     rules: {
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
       '@typescript-eslint/no-namespace': 'off', // Express Request augmentation
@@ -23,7 +25,14 @@ module.exports = tseslint.config(
     rules: {
       'no-restricted-imports': [
         'error',
-        { patterns: [{ group: ['../*/repo', '../../*/repo', '../*/repo.ts'], message: "Use the other module's service.ts" }] },
+        {
+          patterns: [
+            {
+              group: ['../*/repo', '../../*/repo', '../*/repo.ts'],
+              message: "Use the other module's service.ts",
+            },
+          ],
+        },
       ],
     },
   },

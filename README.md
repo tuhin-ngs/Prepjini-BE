@@ -9,16 +9,16 @@ Plans: [docs/plan/BE-plan.md](docs/plan/BE-plan.md), [docs/plan/AI-plan.md](docs
 
 You need PostgreSQL 17 with pgvector, and Redis 7 (Docker). The full first-time setup is in "First-time setup" below.
 
-| Command | What it does |
-|---|---|
-| `npm run dev` | API on http://localhost:4000/api/v1 (nodemon restarts on change). On boot: extensions → `sync({alter:true})` → `bootstrap.sql` |
-| `npm run worker` | Background job process (BullMQ). Needed for emails now and AI generation from S2 |
-| `npm run seed` | Platform tenant, super admin from `.env`, sample taxonomy. Safe to re-run |
-| `npm test` | Unit tests (no DB or Redis needed) |
-| `npm run test:int` | Integration tests against `prepjini_test` (needs `.env.test`) |
-| `npm run typecheck` / `npm run lint` / `npm run format` | Type check / ESLint / Prettier |
-| `npm run build` then `npm start` / `npm run start:worker` | Production build |
-| `npm run openapi` | Writes `openapi.json` for the FE (`pnpm gen:api`) |
+| Command                                                   | What it does                                                                                                                   |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `npm run dev`                                             | API on http://localhost:4000/api/v1 (nodemon restarts on change). On boot: extensions → `sync({alter:true})` → `bootstrap.sql` |
+| `npm run worker`                                          | Background job process (BullMQ). Needed for emails now and AI generation from S2                                               |
+| `npm run seed`                                            | Platform tenant, super admin from `.env`, sample taxonomy. Safe to re-run                                                      |
+| `npm test`                                                | Unit tests (no DB or Redis needed)                                                                                             |
+| `npm run test:int`                                        | Integration tests against `prepjini_test` (needs `.env.test`)                                                                  |
+| `npm run typecheck` / `npm run lint` / `npm run format`   | Type check / ESLint / Prettier                                                                                                 |
+| `npm run build` then `npm start` / `npm run start:worker` | Production build                                                                                                               |
+| `npm run openapi`                                         | Writes `openapi.json` for the FE (`pnpm gen:api`)                                                                              |
 
 - Swagger UI: http://localhost:4000/api/v1/docs (not in production)
 - Health: http://localhost:4000/api/v1/health
@@ -42,18 +42,40 @@ You need PostgreSQL 17 with pgvector, and Redis 7 (Docker). The full first-time 
 4. **Config:** run `cp .env.example .env`. Fill in `DB_PASSWORD` and `JWT_SECRET` (the generate command is in the file), plus `SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD`. For integration tests, `cp .env.test.example .env.test` as well.
 5. Run `npm install`, then `npm run seed`, then `npm run dev`. Use a second terminal for `npm run worker`.
 
+## Root files
+
+Each config file belongs to one tool, which reads it on start-up.
+
+| File                                 | What it's for                                                                                              | Needed to run?                       |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| `package.json` / `package-lock.json` | Dependencies, `npm run` scripts / exact installed versions                                                 | Yes                                  |
+| `tsconfig.json`                      | TypeScript settings (strict, CommonJS) and ts-node options                                                 | Yes                                  |
+| `tsconfig.build.json`                | Used by `npm run build`: compiles only `src/` to `build/` (no tests or seeders)                            | Build only                           |
+| `nodemon.json`                       | `npm run dev` auto-restart: watches `src/` and `.env` (`.ts`, `.json`, `.sql`), ignores test files         | Dev only                             |
+| `.prettierrc` / `.prettierignore`    | Shared code formatting (`npm run format`) / paths Prettier must not touch                                  | No: keeps both devs' code consistent |
+| `eslint.config.js`                   | Linting (`npm run lint`), including the rule that a module can't import another module's `repo`            | No: enforces module boundaries       |
+| `vitest.config.ts`                   | Test projects: `unit` (no DB/Redis) and `integration` (real DB/Redis from `.env.test`, one file at a time) | Tests only                           |
+| `.env` / `.env.test`                 | Real settings and secrets for dev / for `npm run test:int` (**never committed**)                           | Yes / tests                          |
+| `.env.example` / `.env.test.example` | Committed templates to copy into the two files above                                                       | No                                   |
+| `.gitignore`                         | Keeps `.env*` secrets, `node_modules/`, `build/` and `logs/` out of git                                    | No                                   |
+
+Folders: `build/` (compiled output, generated, never edit), `logs/` (winston log files), `seeders/` (`npm run seed`), `scripts/` (one-off tools such as `dump-openapi.ts`), `tests/` (`unit/` and `integration/`), `docs/` (plans, plus [docs/S0-foundation-explained.md](docs/S0-foundation-explained.md)).
+
 ## Conventions
 
 **API responses** use the LearnJini envelope:
+
 - success: `{ status: true, statusCode, message, payload }`
 - error: `{ status: false, statusCode, message, code, details? }`
 
   `code` is one of `VALIDATION_FAILED, NOT_FOUND, FORBIDDEN, UNAUTHENTICATED, ENTITLEMENT_REQUIRED, BUDGET_EXCEEDED, POOL_INSUFFICIENT, ATTEMPT_CLOSED, CONFLICT, RATE_LIMITED, INTERNAL_ERROR`.
+
 - Lists put `{ items, nextCursor }` inside `payload`. Pass `?limit=&cursor=`.
 
 **Auth** is an HTTP-only `jwt` cookie set by `/auth/login`. The `x-access-token` and `Authorization: Bearer` headers are also accepted. The user is re-loaded from the DB on every request.
 
 **Module layout** (`src/modules/<name>/`): `routes.ts → controller.ts → service.ts → repo.ts`, plus `schemas.ts` (zod; it also feeds Swagger) and `models/`.
+
 - Modules call each other only through `service.ts`; ESLint blocks importing another module's `repo`.
 - Every repo function takes `ctx {tenantId, userId, role}` and scopes its queries by tenant.
 
@@ -64,14 +86,17 @@ You need PostgreSQL 17 with pgvector, and Redis 7 (Docker). The full first-time 
 **Errors:** throw `AppError` (or helpers such as `notFound()` and `forbidden()`) from services. No try/catch in controllers; Express 5 forwards async errors to the one error handler.
 
 ### Schema (sync + bootstrap.sql)
+
 Tables come from the Sequelize models via `sync({ alter: true })`, the same approach as LearnJini-BE. Anything models cannot express goes in [src/db/bootstrap.sql](src/db/bootstrap.sql), which runs after sync on every boot and is idempotent: CHECK constraints, partial/GIN/GiST indexes, and the "4 options / 1 correct" trigger.
 
 Rules:
+
 - Every DB column must be declared in its model, otherwise `alter` drops it.
 - Don't use `unique: true` or `ENUM` in models. Put uniques and CHECKs in `bootstrap.sql`.
 - In production set `DB_SYNC=false` and apply schema changes manually.
 
 ### Adding a background job (e.g. AI generation)
+
 1. Add the queue name to `QUEUE_NAMES` in [src/config/queue.config.ts](src/config/queue.config.ts).
 2. Write `src/workers/<name>.processor.ts` (or put it inside the module).
 3. Add one line to [src/workers/registry.ts](src/workers/registry.ts).
