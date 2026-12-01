@@ -9,16 +9,22 @@ Plans: [docs/plan/BE-plan.md](docs/plan/BE-plan.md), [docs/plan/AI-plan.md](docs
 
 You need PostgreSQL 17 with pgvector, and Redis 7 (Docker). The full first-time setup is in "First-time setup" below.
 
-| Command                                                   | What it does                                                                                                                   |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `npm run dev`                                             | API on http://localhost:4000/api/v1 (nodemon restarts on change). On boot: extensions → `sync({alter:true})` → `bootstrap.sql` |
-| `npm run worker`                                          | Background job process (BullMQ). Needed for emails now and AI generation from S2                                               |
-| `npm run seed`                                            | Platform tenant, super admin from `.env`, sample taxonomy. Safe to re-run                                                      |
-| `npm test`                                                | Unit tests (no DB or Redis needed)                                                                                             |
-| `npm run test:int`                                        | Integration tests against `prepjini_test` (needs `.env.test`)                                                                  |
-| `npm run typecheck` / `npm run lint` / `npm run format`   | Type check / ESLint / Prettier                                                                                                 |
-| `npm run build` then `npm start` / `npm run start:worker` | Production build                                                                                                               |
-| `npm run openapi`                                         | Writes `openapi.json` for the FE (`pnpm gen:api`)                                                                              |
+| Command                | What it does                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `npm run dev`          | API on http://localhost:4000/api/v1 (nodemon restarts on change). On boot: extensions → `sync({alter:true})` → `bootstrap.sql` |
+| `npm run worker`       | Background job process (BullMQ). Needed for emails now and AI generation from S2                                               |
+| `npm run seed`         | Platform tenant, super admin from `.env`, sample taxonomy. Safe to re-run                                                      |
+| `npm run worker:dev`   | Same as `npm run worker`, but restarts on file changes (use while editing processors)                                          |
+| `npm test`             | Unit tests (no DB or Redis needed)                                                                                             |
+| `npm run test:watch`   | Unit tests in watch mode: re-runs on every save                                                                                |
+| `npm run test:int`     | Integration tests against `prepjini_test` (needs `.env.test`; wipes that DB)                                                   |
+| `npm run typecheck`    | TypeScript type check, no output files (`tsc --noEmit`)                                                                        |
+| `npm run lint`         | ESLint: finds mistakes and enforces module boundaries (no importing another module's `repo`)                                   |
+| `npm run format`       | Prettier: rewrites all files to the shared code style (`.prettierrc`)                                                          |
+| `npm run build`        | Compiles `src/` to `build/` and copies `bootstrap.sql` (production)                                                            |
+| `npm start`            | Runs the built API (`node build/server.js`); run `npm run build` first                                                         |
+| `npm run start:worker` | Runs the built worker (`node build/worker.js`); run `npm run build` first                                                      |
+| `npm run openapi`      | Writes `openapi.json` for the FE (`pnpm gen:api`)                                                                              |
 
 - Swagger UI: http://localhost:4000/api/v1/docs (not in production)
 - Health: http://localhost:4000/api/v1/health
