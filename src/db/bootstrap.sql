@@ -75,7 +75,9 @@ CREATE INDEX IF NOT EXISTS users_tenant_role_idx ON users (tenant_id, role);
 SELECT pj_add_check('taxonomy_nodes', 'taxonomy_level_check', $c$level IN ('subject','chapter','topic','subtopic')$c$);
 SELECT pj_add_check('taxonomy_nodes', 'taxonomy_status_check', $c$status IN ('proposed','active','archived')$c$);
 SELECT pj_add_check('taxonomy_nodes', 'taxonomy_description_len_check', $c$description IS NULL OR char_length(description) <= 1000$c$);
-SELECT pj_add_check('taxonomy_nodes', 'taxonomy_grade_range_check', $c$grade_min IS NULL OR grade_max IS NULL OR grade_min <= grade_max$c$);
+-- grades replace the spec's grade_min/grade_max (set on chapters, copied to topics/subtopics,
+-- subject = union of its chapters; that copy/union rule lives in the S1 taxonomy service).
+SELECT pj_add_check('taxonomy_nodes', 'taxonomy_grades_values_check', $c$grades <@ ARRAY[1,2,3,4,5,6,7,8,9,10,11,12]::smallint[]$c$);
 SELECT pj_add_check('taxonomy_nodes', 'taxonomy_root_is_subject_check', $c$(parent_id IS NULL) = (level = 'subject')$c$);
 -- spec: UNIQUE (parent_id, slug). COALESCE so two root subjects cannot share a slug either.
 CREATE UNIQUE INDEX IF NOT EXISTS taxonomy_parent_slug_uq
@@ -86,6 +88,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS taxonomy_sibling_name_uq
   WHERE status <> 'archived';
 CREATE INDEX IF NOT EXISTS taxonomy_path_gist ON taxonomy_nodes USING gist (path);
 CREATE INDEX IF NOT EXISTS taxonomy_name_trgm ON taxonomy_nodes USING gin (name gin_trgm_ops);
+-- tree filter ?grade=N  ->  WHERE grades @> ARRAY[N]::smallint[]
+CREATE INDEX IF NOT EXISTS taxonomy_grades_gin ON taxonomy_nodes USING gin (grades);
 CREATE INDEX IF NOT EXISTS taxonomy_parent_idx ON taxonomy_nodes (parent_id, sort_order);
 
 -- ---------- questions ----------

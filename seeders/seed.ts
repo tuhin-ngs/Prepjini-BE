@@ -14,6 +14,7 @@ import { logger } from '../src/config/logger';
 import { sequelize } from '../src/config/db.config';
 import { closeDb, initDb, models } from '../src/db';
 import { audit } from '../src/modules/admin/audit.service';
+import { normalizeGrades, unionGrades } from '../src/modules/taxonomy/grades';
 import type { Language, TaxonomyLevel } from '../src/shared/enums';
 
 const { Tenant, User, TaxonomyNode } = models;
@@ -30,8 +31,8 @@ interface SeedNode {
   name: string;
   nameHi?: string;
   description?: string;
-  gradeMin?: number;
-  gradeMax?: number;
+  /** Chapters only. Topics/subtopics copy their chapter's; a subject gets the union of its chapters. */
+  grades?: number[];
   boards?: string[];
   exams?: string[];
   languages?: Language[];
@@ -44,8 +45,6 @@ const TAXONOMY: SeedNode[] = [
   {
     name: 'Maths',
     nameHi: 'गणित',
-    gradeMin: 6,
-    gradeMax: 12,
     boards: ['CBSE', 'ICSE'],
     exams: ['PSAT89', 'JEE_MAIN'],
     languages: ['en', 'hi'],
@@ -53,6 +52,7 @@ const TAXONOMY: SeedNode[] = [
       {
         name: 'Trigonometry',
         nameHi: 'त्रिकोणमिति',
+        grades: [10],
         children: [
           {
             name: 'Heights and distances',
@@ -63,16 +63,12 @@ const TAXONOMY: SeedNode[] = [
                 nameHi: 'उन्नयन कोण',
                 description:
                   'Use the angle of elevation and trigonometric ratios (mainly tan) to find heights and distances of objects such as towers, trees and buildings.',
-                gradeMin: 10,
-                gradeMax: 10,
               },
               {
                 name: 'Angle of depression',
                 nameHi: 'अवनमन कोण',
                 description:
                   'Recognise that the angle of depression equals the alternate angle of elevation, and solve height and distance problems seen from a height.',
-                gradeMin: 10,
-                gradeMax: 10,
               },
             ],
           },
@@ -82,14 +78,13 @@ const TAXONOMY: SeedNode[] = [
   },
   {
     name: 'English',
-    gradeMin: 6,
-    gradeMax: 10,
     boards: ['CBSE', 'ICSE'],
     exams: ['PSAT89'],
     languages: ['en'],
     children: [
       {
         name: 'Grammar',
+        grades: [6, 7, 8, 9, 10],
         children: [
           {
             name: 'Tenses',
@@ -108,14 +103,13 @@ const TAXONOMY: SeedNode[] = [
   {
     name: 'Hindi',
     nameHi: 'हिन्दी',
-    gradeMin: 6,
-    gradeMax: 10,
     boards: ['CBSE'],
     languages: ['hi'],
     children: [
       {
         name: 'Grammar',
         nameHi: 'व्याकरण',
+        grades: [6, 7, 8, 9, 10],
         children: [
           {
             name: 'Sandhi',
@@ -134,18 +128,35 @@ const TAXONOMY: SeedNode[] = [
   },
 ];
 
+/** Writes `grades` only when it differs, so re-running the seed fixes old rows without churn. */
+const syncGrades = async (row: InstanceType<typeof TaxonomyNode>, grades: number[], t: Transaction) => {
+  if (row.grades.join(',') !== grades.join(',')) await row.update({ grades }, { transaction: t });
+};
+
+/**
+ * Grade rule (replaces spec grade_min/grade_max): a chapter's `grades` are the source of truth,
+ * its topics/subtopics get exactly the same, and a subject gets the union of its chapters.
+ */
 const upsertNode = async (
   node: SeedNode,
   parent: InstanceType<typeof TaxonomyNode> | null,
   depth: number,
-  inherited: Pick<SeedNode, 'gradeMin' | 'gradeMax' | 'boards' | 'exams' | 'languages'>,
+  inherited: Pick<SeedNode, 'boards' | 'exams' | 'languages'> & { grades: number[] },
   t: Transaction,
   counts: { created: number; existing: number },
 ) => {
+  const level = LEVELS[depth]!;
+  if (level !== 'chapter' && node.grades) {
+    throw new Error(`[seed] "${node.name}": grades can only be set on chapters`);
+  }
+  if (level === 'chapter' && !node.grades?.length) {
+    throw new Error(`[seed] chapter "${node.name}" needs grades`);
+  }
+  const grades =
+    level === 'subject' ? [] : level === 'chapter' ? normalizeGrades(node.grades!) : inherited.grades;
+
   const slug = slugify(node.name);
   const tags = {
-    gradeMin: node.gradeMin ?? inherited.gradeMin,
-    gradeMax: node.gradeMax ?? inherited.gradeMax,
     boards: node.boards ?? inherited.boards ?? [],
     exams: node.exams ?? inherited.exams ?? [],
     languages: node.languages ?? inherited.languages ?? ['en'],
@@ -157,25 +168,29 @@ const upsertNode = async (
     row = await TaxonomyNode.create(
       {
         parentId: parent?.id ?? null,
-        level: LEVELS[depth]!,
+        level,
         name: node.name,
         nameHi: node.nameHi ?? null,
         slug,
         path: parent ? `${parent.path}.${slug}` : slug,
         description: node.description ?? null,
         ...tags,
-        gradeMin: tags.gradeMin ?? null,
-        gradeMax: tags.gradeMax ?? null,
+        grades,
         status: 'active',
       },
       { transaction: t },
     );
     counts.created++;
   }
+
+  const children: InstanceType<typeof TaxonomyNode>[] = [];
   for (const [i, child] of (node.children ?? []).entries()) {
-    const c = await upsertNode(child, row, depth + 1, tags, t, counts);
+    const c = await upsertNode(child, row, depth + 1, { ...tags, grades }, t, counts);
     if (c.sortOrder !== i) await c.update({ sortOrder: i }, { transaction: t });
+    children.push(c);
   }
+
+  await syncGrades(row, level === 'subject' ? unionGrades(children.map((c) => c.grades)) : grades, t);
   return row;
 };
 
@@ -231,7 +246,7 @@ const main = async () => {
     // 3. sample taxonomy
     const counts = { created: 0, existing: 0 };
     for (const [i, subject] of TAXONOMY.entries()) {
-      const row = await upsertNode(subject, null, 0, {}, t, counts);
+      const row = await upsertNode(subject, null, 0, { grades: [] }, t, counts);
       if (row.sortOrder !== i) await row.update({ sortOrder: i }, { transaction: t });
     }
     if (counts.created) {

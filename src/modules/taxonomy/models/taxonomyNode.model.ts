@@ -6,7 +6,7 @@ import {
   type InferCreationAttributes,
 } from 'sequelize';
 import { sequelize } from '../../../config/db.config';
-import { fk, LTREE, textArray, timestampNow, uuidPk } from '../../../db/columns';
+import { fk, LTREE, smallintArray, textArray, timestampNow, uuidPk } from '../../../db/columns';
 import {
   TAXONOMY_LEVELS,
   TAXONOMY_STATUSES,
@@ -15,7 +15,13 @@ import {
   type TaxonomyStatus,
 } from '../../../shared/enums';
 
-/** Spec §5.2. Service logic (level rules, path recompute) arrives in S1. */
+/**
+ * Spec §5.2, except grades: a `grades` list replaces the spec's grade_min/grade_max.
+ * - Chapter: the only level where grades are set (e.g. [9, 10]).
+ * - Topic / subtopic: always exactly their chapter's grades (copied down, never edited).
+ * - Subject: the union of its chapters' grades (computed, never edited).
+ * Service logic (level rules, path recompute, grade copy-down) arrives in S1.
+ */
 export class TaxonomyNode extends Model<
   InferAttributes<TaxonomyNode>,
   InferCreationAttributes<TaxonomyNode>
@@ -28,8 +34,7 @@ export class TaxonomyNode extends Model<
   declare slug: string;
   declare path: string;
   declare description: CreationOptional<string | null>;
-  declare gradeMin: CreationOptional<number | null>;
-  declare gradeMax: CreationOptional<number | null>;
+  declare grades: CreationOptional<number[]>;
   declare boards: CreationOptional<string[]>;
   declare exams: CreationOptional<string[]>;
   declare languages: CreationOptional<Language[]>;
@@ -55,8 +60,7 @@ TaxonomyNode.init(
     slug: { type: DataTypes.TEXT, allowNull: false },
     path: { type: LTREE, allowNull: false },
     description: { type: DataTypes.TEXT, allowNull: true, validate: { len: [0, 1000] } },
-    gradeMin: { type: DataTypes.SMALLINT, allowNull: true },
-    gradeMax: { type: DataTypes.SMALLINT, allowNull: true },
+    grades: smallintArray(),
     boards: textArray(),
     exams: textArray(),
     languages: textArray(['en']),

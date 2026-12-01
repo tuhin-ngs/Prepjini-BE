@@ -72,9 +72,10 @@ describe('schema bootstrap', () => {
   it('created the spec indexes', async () => {
     const [rows] = await sequelize.query(
       `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname IN
-       ('q_bucket','q_hash_live','q_stem_trgm','taxonomy_path_gist','taxonomy_name_trgm','users_email_uq')`,
+       ('q_bucket','q_hash_live','q_stem_trgm','taxonomy_path_gist','taxonomy_name_trgm','taxonomy_grades_gin',
+        'users_email_uq')`,
     );
-    expect(rows).toHaveLength(6);
+    expect(rows).toHaveLength(7);
   });
 
   it('ids are UUID v7: from Node on create, and from the DB default on raw SQL inserts', async () => {
@@ -323,5 +324,18 @@ describe('question constraints (bootstrap.sql)', () => {
     await expect(
       sequelize.query(`UPDATE users SET role = 'hacker' WHERE email = 'teacher@test.local'`),
     ).rejects.toThrow(/users_role_check/);
+  });
+
+  it('taxonomy grades: default {}, values limited to 1–12', async () => {
+    const sub = await TaxonomyNode.findByPk(subtopicId);
+    expect(sub!.grades).toEqual([]);
+    await expect(
+      sequelize.query(`UPDATE taxonomy_nodes SET grades = '{9,13}' WHERE id = :id`, {
+        replacements: { id: subtopicId },
+      }),
+    ).rejects.toThrow(/taxonomy_grades_values_check/);
+    await sub!.update({ grades: [9, 10] });
+    await sub!.reload();
+    expect(sub!.grades).toEqual([9, 10]);
   });
 });

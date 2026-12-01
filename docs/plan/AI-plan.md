@@ -48,11 +48,11 @@ scripts/ai-eval/
 1. **Migrations:** `generation_jobs` (with `one_active_job_per_bucket` partial unique index), `ai_usage_ledger` (+ `ai_usage_day` index), `app_settings (key text pk, value jsonb, updated_by, updated_at)`, plus the `questions.embedding vector(768)` column + HNSW cosine index. EMBEDDING_DIM comes from config; changing it requires re-embedding.
 2. **Adapter:** implement `QuestionGenerator` from spec §6.3 exactly.
    - `generate()`: model `GEMINI_GEN_MODEL`, `responseMimeType: application/json`, `responseSchema` B.1, temperature 0.7, max 10 per call.
-   - `verify()`: model `GEMINI_VERIFY_MODEL` (Pro/reasoning tier), schema B.2, temperature 0. It receives **stem + options + language + grade only, never the key or explanation**.
+   - `verify()`: model `GEMINI_VERIFY_MODEL` (Pro/reasoning tier), schema B.2, temperature 0. It receives **stem + options + language + grades only, never the key or explanation**. `grades` is the subtopic's list (e.g. `[9, 10]`), replacing the spec's single `grade` (see BE-plan "Deviations from spec").
    - `embed()`: `GEMINI_EMBED_MODEL`, `outputDimensionality = EMBEDDING_DIM` (768), batch. Must handle Hindi/Sanskrit.
    - 60 s timeout. 3 retries with exponential backoff + jitter on 429/5xx, no retry on 400. A blocked response (safety) marks the item failed with a logged reason. Raw provider errors are never surfaced to users.
    - Model ids and prices come from config only. Return `UsageInfo` from response usage metadata.
-3. **Prompts:** Appendix A as versioned files. The system instruction is A.1, with A.2 language instructions (hi/sa compose natively in Devanagari; never translate). The user message is A.3, with syllabus text inside a clearly delimited DATA block and length-limited (prompt-injection hygiene, spec §15.2). Store `promptVersion` on the job and in `verification`.
+3. **Prompts:** Appendix A as versioned files. The system instruction is A.1, with A.2 language instructions (hi/sa compose natively in Devanagari; never translate). The user message is A.3, with syllabus text inside a clearly delimited DATA block and length-limited (prompt-injection hygiene, spec §15.2). Where Appendix A says "grade", pass the subtopic's grades list (e.g. "Grades: 9, 10"), and A.1 rule 8 reads "stay within the subtopic and these grade levels". Store `promptVersion` on the job and in `verification`.
 4. **FakeGenerator:** fixtures per language/difficulty, configurable to return duplicates, wrong keys, long-correct-option bias and transient errors, for tests and FE dev.
 5. **Static checks** (`staticChecks.ts`, pure functions, one unit test per rule):
    - Zod schema valid; exactly 4 options; one correctIndex.
@@ -75,7 +75,7 @@ scripts/ai-eval/
    - Response shape per spec §13.3.
 2. **Budgets** (spec §6.8): platform daily cap (checked before start and between batches; job pauses at 100% and resumes next day), per-teacher daily question quota 200 (per-user override), 3 concurrent jobs per teacher, 10 req/min/user rate limit on generation endpoints, and an email alert to super admins at 80%.
 3. **Generate processor** (spec §6.5):
-   1. Mark running; load `taxonomy.getSubtopicContext()`; load avoid stems via `questionbank.listStemsForAvoid(bucket, 30)`.
+   1. Mark running; load `taxonomy.getSubtopicContext()` (includes `grades: number[]`); load avoid stems via `questionbank.listStemsForAvoid(bucket, 30)`.
    2. Loop in batches of 10 until `accepted ≥ target`, OR 3 consecutive batches add < 3 new (saturation), OR budget hit.
    3. Per batch: `generate()` → ledger row (tokens, cost_usd_micros, latency, success) → zod validate → static checks → contentHash → drop exact dups → single `embed()` call → drop near-dups (cosine ≥ DEDUPE_SIMILARITY 0.92 vs live questions in same subtopic + language, using pgvector) → `verify()` each survivor (concurrency 5) → status `auto_verified` if verifier choice == key AND confidence ≥ VERIFY_MIN_CONFIDENCE (0.7) AND no blocking issue (multiple_correct, ambiguous, factually_wrong, no_correct_option); otherwise `needs_review`.
    4. Verification JSON is `{model, promptVersion, chosenIndex, keyIndex, match, confidence, issues[], checkedAt}`.

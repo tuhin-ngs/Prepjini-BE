@@ -13,6 +13,10 @@ export type UserStatus = (typeof USER_STATUSES)[number];
 export const TAXONOMY_LEVELS = ['subject', 'chapter', 'topic', 'subtopic'] as const;
 export type TaxonomyLevel = (typeof TAXONOMY_LEVELS)[number];
 
+/** School grades a taxonomy node (and a student) can have. */
+export const GRADES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+export type Grade = (typeof GRADES)[number];
+
 export const TAXONOMY_STATUSES = ['proposed', 'active', 'archived'] as const;
 export type TaxonomyStatus = (typeof TAXONOMY_STATUSES)[number];
 

@@ -48,3 +48,9 @@ export const textArray = (defaultValue: string[] = []): ModelAttributeColumnOpti
   allowNull: false,
   defaultValue,
 });
+
+export const smallintArray = (defaultValue: number[] = []): ModelAttributeColumnOptions => ({
+  type: DataTypes.ARRAY(DataTypes.SMALLINT),
+  allowNull: false,
+  defaultValue,
+});

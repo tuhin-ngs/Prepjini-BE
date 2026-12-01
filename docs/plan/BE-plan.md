@@ -49,7 +49,7 @@ migrations/   seeders/   docs/plan/
 2. **Scaffold:** pnpm, tsconfig strict, eslint/prettier, Vitest, `.env.example` (all vars from spec §19), zod-validated env loader, winston JSON logger with requestId/userId/tenantId and no PII or answer keys.
 3. **HTTP basics:** base path `/api/v1`. Error envelope `{error:{code,message,details}}` with codes VALIDATION_FAILED, NOT_FOUND, FORBIDDEN, UNAUTHENTICATED, ENTITLEMENT_REQUIRED, BUDGET_EXCEEDED, POOL_INSUFFICIENT, ATTEMPT_CLOSED, CONFLICT, RATE_LIMITED. Also cursor pagination `{items,nextCursor}`, an Idempotency-Key middleware (Redis, 24 h), CORS for the FE origin, helmet, compression.
 4. **OpenAPI:** generated from zod schemas (`@asteasolutions/zod-to-openapi`) and served at `/api/v1/docs` + `/api/v1/docs.json` outside production. The FE generates types from this.
-5. **Migrations (sequelize-cli, raw SQL, forward-only; never `sequelize.sync`).** Tables: `tenants`, `users` (spec §5.1 + `password_hash`, `email_verified_at`, `external_provider`, `external_id` for future SSO), `taxonomy_nodes` (§5.2), `questions` WITHOUT the embedding column (AI adds it), `question_options` (§5.3) + deferrable constraint trigger "exactly 4 options, exactly 1 correct", `question_reviews`, `question_reports` (§5.4), `audit_log` (§5.8). Keep all spec CHECKs and indexes (`q_bucket`, `q_hash_live` partial unique, `q_stem_trgm`, `taxonomy_path_gist`, `taxonomy_name_trgm`).
+5. **Migrations (sequelize-cli, raw SQL, forward-only; never `sequelize.sync`).** Tables: `tenants`, `users` (spec §5.1 + `password_hash`, `email_verified_at`, `external_provider`, `external_id` for future SSO), `taxonomy_nodes` (§5.2, but with `grades smallint[]` instead of `grade_min`/`grade_max`; see §9), `questions` WITHOUT the embedding column (AI adds it), `question_options` (§5.3) + deferrable constraint trigger "exactly 4 options, exactly 1 correct", `question_reviews`, `question_reports` (§5.4), `audit_log` (§5.8). Keep all spec CHECKs and indexes (`q_bucket`, `q_hash_live` partial unique, `q_stem_trgm`, `taxonomy_path_gist`, `taxonomy_name_trgm`).
 6. **Seeders:** platform tenant "Prepjini", a super admin from env, and sample taxonomy (Maths › Trigonometry…, English, Hindi).
 7. **Identity module:** `POST /auth/signup` (student), `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `POST /auth/forgot-password`, `POST /auth/reset-password`. bcrypt + JWT in an HTTP-only Secure SameSite cookie. Admin endpoints `GET/POST/PATCH /admin/users` to create teachers/content admins and change roles.
 8. **RBAC:** `src/shared/permissions.ts` holds the static role → capability map from spec §3.2, plus `requirePermission(cap)` middleware. Every repo function takes `ctx {tenantId,userId,role}` and scopes queries.
@@ -58,8 +58,10 @@ migrations/   seeders/   docs/plan/
 
 ### S1: Taxonomy (US-1.1, 1.4)
 - Service rules: child level = parent level + 1. Only subtopics hold questions, and subtopics have no children. Sibling names are unique case-insensitively. Rename/move recomputes ltree `path` for the whole subtree in one transaction. Archive never deletes. Description is limited to 1000 chars. Every change is audited.
+- Grade rules (§9): only chapters accept `grades` as input (≥ 1 value, each 1–12; store deduped + sorted via `taxonomy/grades.ts`). Topics and subtopics always carry exactly their chapter's grades; a subject carries the union of its chapters' grades. Creating, updating or moving a chapter copies its grades to its whole subtree and recomputes the old and new subject's union in the same transaction. Moving a topic to another chapter makes it (and its subtopics) take that chapter's grades. Grades sent for a subject, topic or subtopic → 400 VALIDATION_FAILED.
+- Tree filter `?grade=N` matches `grades @> ARRAY[N]` (GIN index `taxonomy_grades_gin`).
 - Endpoints: `GET /taxonomy/tree?subject=&grade=&board=&exam=` (Redis cached, invalidated on change, < 300 ms for 5k nodes), `GET /taxonomy/search?q=` (trigram, returns full path), `POST /taxonomy/nodes`, `PATCH /taxonomy/nodes/:id`.
-- Exported service for the AI dev: `taxonomy.getSubtopicContext(id)` returns `{subject, chapter, topic, subtopic, description, gradeMin, gradeMax, boards, exams, languages}`.
+- Exported service for the AI dev: `taxonomy.getSubtopicContext(id)` returns `{subject, chapter, topic, subtopic, description, grades, boards, exams, languages}` (`grades: number[]`, e.g. `[9, 10]`).
 
 ### S1: Question bank (US-3.2, 3.3, 3.4, 3.5)
 - `src/content`: `sanitizeMd` (strip HTML), `validateKatex` (katex.renderToString throwOnError + mhchem), `normalize` (NFC, trim, casefold, collapse whitespace), `contentHash` (sha256 of normalised stem + sorted normalised options), `devanagariRatio(text)` (maths excluded).
@@ -89,7 +91,7 @@ BE: /auth/*, /admin/users, /admin/audit-log, /taxonomy/*, /questions/*, /review-
 AI: /generation/*, /admin/ai-usage, /admin/settings (see AI-plan.md)
 
 ## 6. Testing
-- Unit (Vitest): permissions map, content helpers (NFC, Devanagari, hash stability), taxonomy level rules and path recompute, question state transitions, versioning.
+- Unit (Vitest): permissions map, content helpers (NFC, Devanagari, hash stability), taxonomy level rules, grade copy-down/union and path recompute, question state transitions, versioning.
 - Integration (Vitest + `prepjini_test` DB + Redis): tenant scoping (cross-tenant access fails), sibling uniqueness, publish → new version keeps old attempts' reference, review role rules.
 - Contract: snapshot of OpenAPI. Student-facing DTOs must not contain `is_correct`, `rationale` or `explanation` (needed from S4; add the test harness now).
 
@@ -101,3 +103,7 @@ Spec §18.2. Acceptance criteria demonstrated, ≥ 80% coverage on new business 
 `pnpm migrate && pnpm seed && pnpm dev` + `pnpm worker`; log in as super admin via the FE; build
 a taxonomy; author a question with LaTeX; search it; publish; edit it (new version appears);
 `pnpm test` green.
+
+## 9. Deviations from spec
+The spec .docx is not edited; these decisions override it.
+- **Taxonomy grades** (spec §5.2, US-1.1): `grade_min`/`grade_max` are replaced by `grades smallint[]` (values 1–12, e.g. `{9,10}`). Grades are set on **chapters** only. Topics and subtopics always have exactly their chapter's grades (copied down, not editable). A subject's grades are the union of its chapters' grades (computed, not editable). boards, exams and languages are unchanged. `users.grade` (a student's own grade) is unchanged. AI generation/verification receive the subtopic's `grades` list instead of a single grade (AI-plan §4).
