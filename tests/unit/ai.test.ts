@@ -425,12 +425,20 @@ describe('FakeGenerator + base pipeline', () => {
     expect(attempts[0].outputTokens).toBeGreaterThan(500);
   });
 
-  // Scenario: two fake switches used by other tests, and the per-call limit.
-  // Expect: with `duplicates: true` the 2nd item is an exact copy of the 1st (used by the
-  // pipeline tests to exercise dedupe); asking for 11 questions in one call is rejected
-  // ("1–10"), because one provider call returns at most 10 questions.
-  // (Despite the name, the avoid list itself is not asserted here.)
+  // Scenario: the avoid list, two fake switches used by other tests, and the per-call limit.
+  // Expect:
+  // - avoid list: a fresh fake for the same bucket would write `first` again (same seed); with
+  //   `first` in avoidStems it must not appear, and we still get the full count;
+  // - with `duplicates: true` the 2nd item is an exact copy of the 1st (used by the pipeline
+  //   tests to exercise dedupe);
+  // - asking for 11 questions in one call is rejected ("1–10"), because one provider call
+  //   returns at most 10 questions.
   it('respects the avoid list, the 10-per-call limit and the duplicates switch', async () => {
+    const first = (await new FakeGenerator().generate(spec({ count: 1 }))).items[0]!.stem;
+    const avoided = await new FakeGenerator().generate(spec({ count: 3, avoidStems: [first] }));
+    expect(avoided.items).toHaveLength(3);
+    expect(avoided.items.map((q) => q.stem)).not.toContain(first);
+
     const g = new FakeGenerator({ duplicates: true });
     const { items } = await g.generate(spec({ count: 3 }));
     expect(items[1]).toEqual(items[0]);
