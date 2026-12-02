@@ -1,3 +1,4 @@
+// HTTP layer for /questions, /review-queue, /buckets: read req, call service, send envelope. No logic here.
 import type { Request, Response } from 'express';
 import { ctxFromReq } from '../../shared/ctx';
 import { sendSuccess } from '../../shared/response';

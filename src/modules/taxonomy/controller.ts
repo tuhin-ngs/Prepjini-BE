@@ -1,3 +1,4 @@
+// HTTP layer for /taxonomy: read req, call service, send envelope. No logic here.
 import type { Request, Response } from 'express';
 import { ctxFromReq } from '../../shared/ctx';
 import { forbidden } from '../../shared/errors';

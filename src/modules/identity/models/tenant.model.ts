@@ -8,6 +8,7 @@ import {
 import { sequelize } from '../../../config/db.config';
 import { timestampNow, uuidPk } from '../../../db/columns';
 
+/** Spec §5.1 tenants: a school, or the one Prepjini platform tenant (is_platform = true). */
 export class Tenant extends Model<InferAttributes<Tenant>, InferCreationAttributes<Tenant>> {
   declare id: CreationOptional<string>;
   declare name: string;

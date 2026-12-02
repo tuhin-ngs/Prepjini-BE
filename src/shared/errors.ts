@@ -18,6 +18,7 @@ export const ErrorCode = {
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
 
+/** Throw from services; the error handler turns it into {status:false, statusCode, message, code, details}. */
 export class AppError extends Error {
   constructor(
     public readonly statusCode: number,

@@ -2,6 +2,7 @@ import type { Processor, WorkerOptions } from 'bullmq';
 import type { QueueName } from '../config/queue.config';
 import { emailProcessor } from './email.processor';
 
+/** One BullMQ worker: which queue it reads, the function that handles a job, and its limits. */
 export interface ProcessorDef {
   queue: QueueName;
   processor: Processor;

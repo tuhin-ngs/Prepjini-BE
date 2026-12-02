@@ -74,6 +74,7 @@ transports.push(
   }),
 );
 
+/** App logger: logger.info/warn/error(message, meta). requestId/userId/tenantId are added automatically. */
 export const logger = winston.createLogger({
   level: env.LOG_LEVEL,
   format: winston.format.combine(

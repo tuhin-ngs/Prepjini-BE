@@ -29,6 +29,7 @@ export const redis = new Redis({
   lazyConnect: true,
 });
 
+// Fail-fast client for caches and rate limits (see the header comment).
 export const cacheRedis = new Redis({
   ...base,
   keyPrefix: env.REDIS_KEY_PREFIX,
@@ -49,6 +50,7 @@ export const bullConnectionOptions: RedisOptions = { ...base, maxRetriesPerReque
 redis.on('error', (err) => logger.error('[redis] connection error', { error: err.message }));
 cacheRedis.on('error', (err) => logger.error('[redis:cache] connection error', { error: err.message }));
 
+/** true if Redis answers PING (used by /health). */
 export const pingRedis = async (): Promise<boolean> => {
   try {
     return (await redis.ping()) === 'PONG';
@@ -57,6 +59,7 @@ export const pingRedis = async (): Promise<boolean> => {
   }
 };
 
+/** Close both clients (graceful shutdown, tests). */
 export const closeRedis = async () => {
   await Promise.allSettled([redis.quit(), cacheRedis.quit()]);
 };

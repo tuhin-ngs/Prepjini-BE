@@ -15,17 +15,20 @@ export interface CheckItem {
   options: { content: string; isCorrect: boolean; rationale?: string | null }[];
 }
 
+/** One failed rule (returned to the client as VALIDATION_FAILED details). */
 export interface CheckError {
   rule: 'schema' | 'length' | 'katex' | 'distinct_options' | 'script' | 'banned_phrase';
   field: string; // 'stem' | 'explanation' | 'options.2' | 'options.2.rationale'
   message: string;
 }
 
+/** ok = no errors. */
 export interface CheckResult {
   ok: boolean;
   errors: CheckError[];
 }
 
+/** Length limits [min, max] in characters (spec §6.6) and script thresholds. */
 export const LIMITS = { stem: [10, 800], option: [1, 300], explanation: [20, 1500] } as const;
 export const MIN_DEVANAGARI = 0.6;
 export const MIN_LATIN = 0.5;
@@ -44,6 +47,7 @@ export const DEFAULT_BANNED_PHRASES = [
   'उपरोक्त में से कोई नहीं',
 ];
 
+/** Run every single-question rule; returns all failures (not just the first). */
 export const staticChecks = (item: CheckItem, bannedPhrases = DEFAULT_BANNED_PHRASES): CheckResult => {
   const errors: CheckError[] = [];
   const add = (rule: CheckError['rule'], field: string, message: string) =>

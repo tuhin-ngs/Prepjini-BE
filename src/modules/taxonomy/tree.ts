@@ -15,6 +15,7 @@ export interface TreeNodeLike {
   exams: string[];
 }
 
+/** GET /taxonomy/tree filters (all optional). */
 export interface TreeFilters {
   subject?: string; // subject node id
   grade?: number;
@@ -76,6 +77,7 @@ export const filterTree = <T extends TreeNodeLike>(nodes: readonly T[], f: TreeF
   return scoped.filter((n) => keep.has(n.id));
 };
 
+/** One step of a breadcrumb (subject → … → node). */
 export interface Crumb {
   id: string;
   name: string;
@@ -91,5 +93,6 @@ export const breadcrumbOf = <T extends TreeNodeLike>(node: T, byId: ReadonlyMap<
   return crumbs;
 };
 
+/** Separator in path labels: "Maths › Trigonometry". */
 export const PATH_SEPARATOR = ' › ';
 export const pathLabelOf = (crumbs: readonly Crumb[]) => crumbs.map((c) => c.name).join(PATH_SEPARATOR);

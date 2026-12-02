@@ -1,3 +1,4 @@
+// HTTP layer for /auth and /admin/users: read req, call service, send envelope. No logic here.
 import type { CookieOptions, Request, Response } from 'express';
 import { env, isProd } from '../../config/env';
 import { ctxFromReq } from '../../shared/ctx';

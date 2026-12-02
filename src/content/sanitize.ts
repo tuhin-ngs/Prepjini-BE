@@ -24,6 +24,7 @@ const stripHtml = (text: string): string => {
   return out;
 };
 
+/** Strip HTML outside maths/code, then NFC + trim. Use on every stem/option/explanation before saving. */
 export const sanitizeMd = (input: string): string => {
   const { segments } = splitMath(input.normalize('NFC'));
   const cleaned: Segment[] = segments.map((s) =>

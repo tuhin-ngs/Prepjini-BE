@@ -18,6 +18,7 @@ export interface SplitResult {
   unbalanced: boolean;
 }
 
+/** Split text into text / math / code segments (see the header for the delimiter rules). */
 export const splitMath = (input: string): SplitResult => {
   const segments: Segment[] = [];
   let text = '';

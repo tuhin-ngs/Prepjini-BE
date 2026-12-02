@@ -14,6 +14,7 @@ export interface Actor {
   isPlatform: boolean; // user belongs to the Prepjini platform tenant
 }
 
+/** The question fields the rules need (a Question model row fits). */
 export interface QuestionLike {
   status: QuestionStatus;
   createdBy: string | null;
@@ -22,6 +23,7 @@ export interface QuestionLike {
   adminVerified: boolean;
 }
 
+/** Statuses that are edited in place (no new version). */
 export const UNPUBLISHED: readonly QuestionStatus[] = [
   'generated',
   'needs_review',
@@ -52,6 +54,7 @@ export type ReviewDecision =
   | { ok: true; to: QuestionStatus; adminVerified?: boolean }
   | { ok: false; kind: 'forbidden' | 'conflict'; message: string };
 
+/** Capability each review action needs (checked before the status rules). */
 export const ACTION_CAPABILITY: Record<Exclude<ReviewAction, 'edit'>, Capability> = {
   approve: 'question.approve',
   reject: 'question.approve',

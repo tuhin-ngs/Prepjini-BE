@@ -18,6 +18,7 @@ registry.registerComponent('securitySchemes', 'tokenHeader', {
   name: 'x-access-token',
 });
 
+/** Shape of every error response (documented once, reused by all routes). */
 export const ErrorEnvelopeSchema = registry.register(
   'ErrorEnvelope',
   z.object({
@@ -29,6 +30,7 @@ export const ErrorEnvelopeSchema = registry.register(
   }),
 );
 
+/** Wrap a payload schema in the success envelope {status, statusCode, message, payload}. */
 export const envelope = <T extends ZodType>(payload: T) =>
   z.object({
     status: z.literal(true),
@@ -37,6 +39,7 @@ export const envelope = <T extends ZodType>(payload: T) =>
     payload,
   });
 
+/** List response schema: { items: T[], nextCursor }. Use as `response: pageOf(MyDto)`. */
 export const pageOf = <T extends ZodType>(item: T) =>
   z.object({ items: z.array(item), nextCursor: z.string().nullable() });
 
@@ -98,6 +101,7 @@ export const docRoute = (d: RouteDoc) => {
   });
 };
 
+/** The full OpenAPI 3.1 document (served at /api/v1/docs.json, written by `npm run openapi`). */
 export const buildOpenApiDocument = () =>
   new OpenApiGeneratorV31(registry.definitions).generateDocument({
     openapi: '3.1.0',

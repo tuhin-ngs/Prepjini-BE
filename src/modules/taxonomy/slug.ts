@@ -6,6 +6,7 @@ import crypto from 'crypto';
  */
 const MAX_SLUG = 60;
 
+/** "Heights and distances" → "heights_and_distances" (max 60 chars). */
 export const slugify = (name: string): string => {
   const slug = name
     .normalize('NFKD') // é -> e + combining accent

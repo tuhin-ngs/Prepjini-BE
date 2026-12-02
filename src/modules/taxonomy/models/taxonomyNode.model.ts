@@ -20,7 +20,8 @@ import {
  * - Chapter: the only level where grades are set (e.g. [9, 10]).
  * - Topic / subtopic: always exactly their chapter's grades (copied down, never edited).
  * - Subject: the union of its chapters' grades (computed, never edited).
- * Service logic (level rules, path recompute, grade copy-down) arrives in S1.
+ * The rules (levels, path rewrite, grade copy-down) live in ../service.ts. Read nodes through
+ * taxonomy/service.ts (getSubtopicContext, assertActiveSubtopic), never this model directly.
  */
 export class TaxonomyNode extends Model<
   InferAttributes<TaxonomyNode>,

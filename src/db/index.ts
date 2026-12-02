@@ -13,6 +13,10 @@ import { QuestionOption } from '../modules/questionbank/models/questionOption.mo
 import { QuestionReport, QuestionReview } from '../modules/questionbank/models/questionReview.model';
 import { AuditLog } from '../modules/admin/models/auditLog.model';
 
+/**
+ * Every model, so sync() creates its table. A NEW model (e.g. the AI dev's GenerationJob) must
+ * be imported above and added here, and its associations added below.
+ */
 export const models = {
   Tenant,
   User,
@@ -69,6 +73,7 @@ const bootstrapSqlPath = () => {
   return fs.existsSync(local) ? local : path.resolve(process.cwd(), 'src/db/bootstrap.sql');
 };
 
+/** Apply src/db/bootstrap.sql (CHECKs, special indexes, triggers). Idempotent. */
 export const runBootstrapSql = async () => {
   const sql = fs.readFileSync(bootstrapSqlPath(), 'utf8');
   await sequelize.query(sql); // multi-statement; no replacements, so pg runs it as one simple query
@@ -92,6 +97,7 @@ export const initDb = async ({ sync }: { sync: boolean }) => {
   }
 };
 
+/** true if Postgres answers (used by /health). */
 export const pingDb = async (): Promise<boolean> => {
   try {
     await sequelize.query('SELECT 1');
@@ -101,4 +107,5 @@ export const pingDb = async (): Promise<boolean> => {
   }
 };
 
+/** Close the connection pool (graceful shutdown, tests). */
 export const closeDb = () => sequelize.close();

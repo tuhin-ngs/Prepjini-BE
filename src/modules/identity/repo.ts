@@ -13,6 +13,7 @@ import type { Role, UserStatus } from '../../shared/enums';
 // ---------- tenants ----------
 let platformTenantCache: Tenant | null = null;
 
+/** The Prepjini platform tenant (cached). Throws if the seed has not run. */
 export const getPlatformTenant = async (): Promise<Tenant> => {
   if (platformTenantCache) return platformTenantCache;
   const tenant = await Tenant.findOne({ where: { isPlatform: true } });
@@ -29,6 +30,7 @@ export const resetPlatformTenantCache = () => {
 // ---------- users: unscoped (auth only) ----------
 export const findUserForAuth = (id: string) => User.findByPk(id);
 
+/** Lookup by email across all tenants (login/signup only). */
 export const findUserByEmailGlobal = (email: string) => User.findOne({ where: { email } });
 
 // ---------- users: tenant-scoped ----------
@@ -45,6 +47,7 @@ export interface NewUser {
   preferredLanguage?: User['preferredLanguage'];
 }
 
+/** Insert a user (password already hashed by the service). */
 export const createUser = (data: NewUser, t?: Transaction) =>
   User.create(
     {

@@ -12,6 +12,7 @@ import * as questionbank from '../questionbank/service';
  */
 export { staticChecks, DEFAULT_BANNED_PHRASES, type CheckItem, type CheckResult } from './staticChecks';
 
+/** One subtopic + language + difficulty: the unit pools and generation work on. */
 export interface Bucket {
   subtopicId: string;
   language: Language;

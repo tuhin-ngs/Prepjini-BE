@@ -3,6 +3,9 @@
 API + worker for the Prepjini Assessment Engine.
 Plans: [docs/plan/BE-plan.md](docs/plan/BE-plan.md), [docs/plan/AI-plan.md](docs/plan/AI-plan.md). Spec: `Prepjini-FE/docs/LearnJini_Assessment_Engine_V1_Spec 1.docx`.
 
+- **AI developer: start at [docs/AI-dev-start-here.md](docs/AI-dev-start-here.md).**
+- What was built and why: [S0](docs/S0-foundation-explained.md), [S1](docs/S1-taxonomy-questionbank-explained.md).
+
 **Stack:** Node 20+, TypeScript (CommonJS), Express 5, Sequelize (PostgreSQL 17), zod, ioredis, BullMQ, winston, Vitest. It uses the same patterns as LearnJini-BE.
 
 ## Run it
@@ -24,7 +27,7 @@ You need PostgreSQL 17 with pgvector, and Redis 7 (Docker). The full first-time 
 | `npm run build`        | Compiles `src/` to `build/` and copies `bootstrap.sql` (production)                                                            |
 | `npm start`            | Runs the built API (`node build/server.js`); run `npm run build` first                                                         |
 | `npm run start:worker` | Runs the built worker (`node build/worker.js`); run `npm run build` first                                                      |
-| `npm run openapi`      | Writes `openapi.json` for the FE (`pnpm gen:api`)                                                                              |
+| `npm run openapi`      | Writes `openapi.json`; the FE repo turns it into TypeScript types with its own `pnpm gen:api`                                  |
 
 - Swagger UI: http://localhost:4000/api/v1/docs (not in production)
 - Health: http://localhost:4000/api/v1/health

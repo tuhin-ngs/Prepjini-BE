@@ -51,6 +51,7 @@ export type Capability = (typeof CAPABILITIES)[number];
 
 const ALL: readonly Capability[] = CAPABILITIES;
 
+/** Which capabilities each role has (spec §3.2). To grant one, add it to the role's list. */
 export const ROLE_CAPABILITIES: Record<Role, readonly Capability[]> = {
   super_admin: ALL,
   content_admin: [
@@ -95,6 +96,8 @@ const lookup: Record<Role, ReadonlySet<Capability>> = {
   student: new Set(ROLE_CAPABILITIES.student),
 };
 
+/** Does this role have this capability? (Routes use requirePermission; services use can().) */
 export const can = (role: Role, capability: Capability): boolean => lookup[role]?.has(capability) ?? false;
 
+/** All capabilities of a role (returned by /auth/me so the FE can hide buttons). */
 export const capabilitiesFor = (role: Role): Capability[] => [...(lookup[role] ?? [])];

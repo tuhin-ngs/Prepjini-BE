@@ -236,6 +236,7 @@ export const getQuestion = async (ctx: Ctx, id: string): Promise<QuestionDetailD
   };
 };
 
+/** GET /questions: bank search with filters, highlights and cursor paging (scope + visibility applied). */
 export const listQuestions = async (
   ctx: Ctx,
   query: ListQuestionsQuery,
@@ -637,6 +638,7 @@ export const reviewQueue = async (ctx: Ctx, query: ReviewQueueQuery) => {
   };
 };
 
+/** GET /buckets/:subtopicId/health: counts per language × difficulty × status. */
 export const bucketHealth = async (ctx: Ctx, subtopicId: string) => {
   const subtopic = await taxonomy.getSubtopicContext(subtopicId);
   const counts = await repo.bucketCounts(ctx, subtopicId);
@@ -655,6 +657,7 @@ export const bucketHealth = async (ctx: Ctx, subtopicId: string) => {
 };
 
 // ================================================================ exported for the AI developer
+/** A "bucket" = one subtopic + language + difficulty (the unit the AI generates for). */
 export interface BucketKey {
   subtopicId: string;
   language: Language;
@@ -668,6 +671,7 @@ export const countPublished = (bucket: BucketKey, tenantId: string | null) =>
 /** Recent live stems in a bucket, for the generation prompt's avoid-list (spec §6.5). */
 export const listStemsForAvoid = (bucket: BucketKey, limit = 30) => repo.recentStemsSystem(bucket, limit);
 
+/** One AI-generated question as passed to insertGeneratedBatch (already static-checked). */
 export interface GeneratedItem extends BucketKey {
   stem: string;
   explanation: string;

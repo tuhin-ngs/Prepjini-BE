@@ -55,6 +55,7 @@ interface TokenClaims {
   iat: number;
 }
 
+/** Sign the session JWT (sub = user id, tid = tenant id). */
 export const issueToken = (user: Pick<User, 'id' | 'tenantId'>) =>
   jwt.sign({ tid: user.tenantId }, env.JWT_SECRET, {
     subject: user.id,
@@ -133,6 +134,7 @@ export const signup = async (input: SignupBody, ip?: string) => {
   return { user: toUserDto(user), token: issueToken(user) };
 };
 
+/** Check email + password; returns the user and a token. Same error for unknown email and wrong password. */
 export const login = async (input: LoginBody) => {
   const user = await repo.findUserByEmailGlobal(input.email);
   const ok = await bcrypt.compare(input.password, user?.passwordHash ?? DUMMY_HASH);
@@ -144,6 +146,7 @@ export const login = async (input: LoginBody) => {
   return { user: toUserDto(user), token: issueToken(user) };
 };
 
+/** Current user + their capabilities (GET /auth/me). */
 export const me = async (authUser: Express.AuthUser) => {
   const user = await repo.findUserForAuth(authUser.id);
   if (!user) throw unauthenticated();
@@ -177,6 +180,7 @@ export const forgotPassword = async (email: string) => {
   }
 };
 
+/** Use a one-time reset token to set a new password; older sessions stop working. */
 export const resetPassword = async (rawToken: string, newPassword: string, ip?: string) => {
   const userId = await redis.getdel(resetKey(rawToken));
   if (!userId) throw validationFailed('This reset link is invalid or has expired');
@@ -203,6 +207,7 @@ export const resetPassword = async (rawToken: string, newPassword: string, ip?: 
 };
 
 // ---------------------------------------------------------------- admin: users
+/** Admin creates a user in their own tenant (audited). */
 export const adminCreateUser = async (ctx: Ctx, input: AdminCreateUserBody) => {
   if (input.role === 'super_admin' && ctx.role !== 'super_admin') throw forbidden();
   const existing = await repo.findUserByEmailGlobal(input.email);
@@ -228,12 +233,14 @@ export const adminCreateUser = async (ctx: Ctx, input: AdminCreateUserBody) => {
   return toUserDto(user);
 };
 
+/** One user of the admin's tenant, else 404. */
 export const adminGetUser = async (ctx: Ctx, id: string) => {
   const user = await repo.findUserById(ctx, id);
   if (!user) throw notFound('User not found');
   return toUserDto(user);
 };
 
+/** Change name/role/status/grade/language; admins cannot change their own role or status (audited). */
 export const adminUpdateUser = async (ctx: Ctx, id: string, patch: AdminUpdateUserBody) => {
   if (id === ctx.userId && (patch.role !== undefined || patch.status !== undefined)) {
     // Prevents an admin from locking themselves out or silently dropping their own role.
@@ -261,6 +268,7 @@ export const adminUpdateUser = async (ctx: Ctx, id: string, patch: AdminUpdateUs
   });
 };
 
+/** Paged list of the admin's tenant users with filters. */
 export const adminListUsers = async (ctx: Ctx, query: ListUsersQuery): Promise<Page<UserDto>> => {
   const after = decodeCursor<{ c: string; i: string }>(query.cursor);
   const rows = await repo.listUsers(

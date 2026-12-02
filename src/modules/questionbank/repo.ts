@@ -21,6 +21,7 @@ const scopeWhere = (ctx: Pick<Ctx, 'tenantId'>): WhereOptions => ({
 export const findById = (id: string, t?: Transaction, lock = false) =>
   Question.findByPk(id, { transaction: t, ...(lock && t ? { lock: t.LOCK.UPDATE } : {}) });
 
+/** Questions by id, no scope check (callers already filtered the ids). */
 export const findByIds = (ids: string[]) => (ids.length ? Question.findAll({ where: { id: ids } }) : []);
 
 /** Live (not rejected/retired) question with this hash, anywhere (q_hash_live is global). */
@@ -34,12 +35,15 @@ export const findLiveByHash = (hash: string, excludeId?: string, t?: Transaction
     transaction: t,
   });
 
+/** Insert a question row (options go in with createOptions in the SAME transaction). */
 export const createQuestion = (data: CreationAttributes<Question>, t: Transaction) =>
   Question.create(data, { transaction: t });
 
+/** Insert the 4 options; the DB trigger checks "4 options, 1 correct" at commit. */
 export const createOptions = (rows: CreationAttributes<QuestionOption>[], t: Transaction) =>
   QuestionOption.bulkCreate(rows, { transaction: t });
 
+/** Options of many questions in one query: Map questionId → options in canonical order. */
 export const findOptions = async (questionIds: string[], t?: Transaction) => {
   const map = new Map<string, QuestionOption[]>();
   if (!questionIds.length) return map;
@@ -52,6 +56,7 @@ export const findOptions = async (questionIds: string[], t?: Transaction) => {
   return map;
 };
 
+/** Every version of a question (all rows sharing root_question_id), oldest first. */
 export const findVersions = (rootQuestionId: string) =>
   Question.findAll({
     where: { rootQuestionId },
@@ -59,6 +64,7 @@ export const findVersions = (rootQuestionId: string) =>
     order: [['version', 'ASC']],
   });
 
+/** Filters for listQuestions (all optional, combined with AND). */
 export interface ListFilters {
   subtopicIds?: string[];
   language?: Language;
@@ -183,6 +189,7 @@ export const countPublishedSystem = async (
     },
   });
 
+/** Newest live stems in a bucket of the shared bank (for the AI avoid-list). */
 export const recentStemsSystem = async (
   b: { subtopicId: string; language: Language; difficulty: number },
   limit: number,
@@ -208,9 +215,11 @@ export const addReview = (
   t: Transaction,
 ) => QuestionReview.create({ ...data, comment: data.comment ?? null }, { transaction: t });
 
+/** Latest review actions of a question, newest first. */
 export const findReviews = (questionId: string, limit = 20) =>
   QuestionReview.findAll({ where: { questionId }, order: [['createdAt', 'DESC']], limit });
 
+/** Open report count per question, in one query: Map questionId → count. */
 export const openReportCounts = async (questionIds: string[]) => {
   const map = new Map<string, number>();
   if (!questionIds.length) return map;
@@ -223,12 +232,15 @@ export const openReportCounts = async (questionIds: string[]) => {
   return map;
 };
 
+/** This user's open report on this question, if any (one open report per user). */
 export const findOpenReportBy = (questionId: string, userId: string, t?: Transaction) =>
   QuestionReport.findOne({ where: { questionId, reportedBy: userId, status: 'open' }, transaction: t });
 
+/** Insert a report (status open). */
 export const createReport = (data: CreationAttributes<QuestionReport>, t: Transaction) =>
   QuestionReport.create(data, { transaction: t });
 
+/** A report by id (row-locked when inside a transaction). */
 export const findReportById = (id: string, t?: Transaction) =>
   QuestionReport.findByPk(id, { transaction: t, ...(t ? { lock: t.LOCK.UPDATE } : {}) });
 

@@ -34,4 +34,5 @@ export const record = async (
   );
 };
 
+/** Import as `audit` and call `audit.record(...)`. */
 export const audit = { record };

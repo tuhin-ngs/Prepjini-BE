@@ -7,6 +7,16 @@ Spec: Prepjini-FE/docs/LearnJini_Assessment_Engine_V1_Spec 1.docx (sections 3, 4
 Reference implementation patterns: LearnJini-BE (src/config/db.config.ts, queue.config.ts,
 redisCache.config.ts; controller → service → repository split; swagger setup)
 
+> **Current decisions (these override the original text below, which is kept as history):**
+> - **npm** (not pnpm), **PostgreSQL 17** + pgvector (not 18), CommonJS like LearnJini-BE.
+> - **Schema:** Sequelize models + `sequelize.sync({alter:true})` + idempotent `src/db/bootstrap.sql`
+>   (not sequelize-cli migrations). Run `npm run dev` / `npm run seed`, not `pnpm migrate`.
+> - **Responses:** LearnJini envelope `{status, statusCode, message, payload}`; errors
+>   `{status:false, statusCode, message, code, details?}` (not `{error:{...}}`).
+> - **IDs:** UUID v7 (Node `newId()` + DB default `pj_uuidv7()`).
+> - **Taxonomy grades** and other S1 choices: see §9 and `docs/S1-taxonomy-questionbank-explained.md`.
+> - Explanations: `docs/S0-foundation-explained.md`. AI developer starts at `docs/AI-dev-start-here.md`.
+
 ## 1. Goal for this phase
 A running API + worker skeleton with auth, RBAC, tenancy, taxonomy and a complete question bank
 (author, search, version, review), ready for the AI developer to plug the generation pipeline into.

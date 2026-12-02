@@ -20,8 +20,10 @@ export const findById = (id: string, t?: Transaction) => TaxonomyNode.findByPk(i
 export const findByIdForUpdate = (id: string, t: Transaction) =>
   TaxonomyNode.findByPk(id, { transaction: t, lock: t.LOCK.UPDATE });
 
+/** All nodes with this status (the cached tree uses 'active'). */
 export const listByStatus = (status: TaxonomyStatus) => TaxonomyNode.findAll({ where: { status } });
 
+/** Every node incl. archived (admin "includeArchived" view). */
 export const listAll = () => TaxonomyNode.findAll();
 
 /** The node and all its ancestors, root first. */
@@ -50,9 +52,11 @@ export const findSubtopicIdsUnder = async (nodeId: string): Promise<string[]> =>
   return rows.map((r) => r.id);
 };
 
+/** Insert a node (the service has already computed level, slug, path and grades). */
 export const createNode = (data: CreationAttributes<TaxonomyNode>, t: Transaction) =>
   TaxonomyNode.create(data, { transaction: t });
 
+/** Direct children of a node (parentId null = the subjects). */
 export const findChildren = (parentId: string | null, t?: Transaction) =>
   TaxonomyNode.findAll({ where: { parentId }, transaction: t });
 

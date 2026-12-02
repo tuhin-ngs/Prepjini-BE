@@ -17,6 +17,7 @@ export interface ScriptRatio {
   latin: number;
 }
 
+/** Share of Devanagari and Latin letters in `text` (maths and code ignored). */
 export const scriptRatio = (text: string): ScriptRatio => {
   const prose = splitMath(text.normalize('NFC'))
     .segments.filter((s) => s.type === 'text')
@@ -33,4 +34,5 @@ export const scriptRatio = (text: string): ScriptRatio => {
   return { devanagari: dev / letters.length, latin: lat / letters.length };
 };
 
+/** Shortcut: scriptRatio(text).devanagari. */
 export const devanagariRatio = (text: string): number => scriptRatio(text).devanagari;

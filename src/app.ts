@@ -10,6 +10,7 @@ import { errorHandler, notFoundHandler } from './middlewares/errorHandler';
 import { accessLog, requestId } from './middlewares/requestId';
 import { apiRouter } from './routes';
 
+/** Every route is mounted under this prefix (see src/routes.ts). */
 export const API_PREFIX = '/api/v1';
 
 /**

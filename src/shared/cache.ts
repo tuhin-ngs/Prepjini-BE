@@ -5,6 +5,7 @@ import { logger } from '../config/logger';
 // error, and concurrent misses for the same key share one loader call.
 const inFlight = new Map<string, Promise<string>>();
 
+/** Cache-aside returning the raw JSON string (use getOrSetJson unless you need the string). */
 export async function getOrSetRaw(
   key: string,
   ttlSeconds: number,
@@ -39,6 +40,7 @@ export async function getOrSetRaw(
   return load;
 }
 
+/** Return the cached value for `key`, or run `loader`, cache it for ttlSeconds and return it. */
 export async function getOrSetJson<T>(key: string, ttlSeconds: number, loader: () => Promise<T>): Promise<T> {
   return JSON.parse(await getOrSetRaw(key, ttlSeconds, loader)) as T;
 }

@@ -105,6 +105,7 @@ if (!parsed.success) {
   process.exit(1);
 }
 
+/** Validated settings. Read config ONLY from here (never process.env). New vars: add to the schema above + .env.example. */
 export const env = parsed.data;
 export const isProd = env.NODE_ENV === 'production';
 export const isTest = env.NODE_ENV === 'test';

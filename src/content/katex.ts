@@ -18,6 +18,7 @@ export interface KatexResult {
   errors: KatexError[];
 }
 
+/** Render every $…$ / $$…$$ in `text`; ok=false with one error per broken maths piece. */
 export const validateKatex = (text: string): KatexResult => {
   const { segments, unbalanced } = splitMath(text);
   const errors: KatexError[] = [];

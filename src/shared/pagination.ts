@@ -8,6 +8,7 @@ export const pageQuery = z.object({
 });
 export type PageQuery = z.infer<typeof pageQuery>;
 
+/** What every list endpoint returns inside `payload`. */
 export interface Page<T> {
   items: T[];
   nextCursor: string | null;
@@ -17,6 +18,7 @@ export interface Page<T> {
 export const encodeCursor = (value: Record<string, unknown>): string =>
   Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
 
+/** Parse ?cursor= back to its object (null if absent). Invalid cursor → 400. */
 export const decodeCursor = <T extends Record<string, unknown>>(cursor: string | undefined): T | null => {
   if (!cursor) return null;
   try {

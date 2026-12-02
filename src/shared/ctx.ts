@@ -13,6 +13,7 @@ export interface Ctx {
   ip?: string;
 }
 
+/** Build the Ctx from the logged-in user (controllers call this and pass it to services). */
 export const ctxFromReq = (req: Request): Ctx => {
   if (!req.user) throw unauthenticated();
   return { tenantId: req.user.tenantId, userId: req.user.id, role: req.user.role, ip: req.ip };
