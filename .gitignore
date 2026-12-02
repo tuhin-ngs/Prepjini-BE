@@ -8,3 +8,6 @@ coverage/
 !.env.test.example
 *.log
 pnpm-lock.yaml
+
+# AI eval outputs (scripts/ai-eval)
+ai-eval-*.csv

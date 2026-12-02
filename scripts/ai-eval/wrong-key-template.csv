@@ -1,0 +1,4 @@
+language,grades,stem,option_a,option_b,option_c,option_d,correct,key_is_wrong
+en,9;10,"From the top of a 60 m tower, the angle of depression of a car is $30^\circ$. How far is the car from the foot of the tower?",$20\sqrt{3}$ m,$60\sqrt{3}$ m,$30$ m,$120$ m,B,N
+en,9;10,"From the top of a 60 m tower, the angle of depression of a car is $45^\circ$. How far is the car from the foot of the tower?",$30$ m,$60\sqrt{3}$ m,$60$ m,$120$ m,B,Y
+hi,9,"$12 + 7$ का मान क्या है?",$18$,$19$,$20$,$29$,B,N
