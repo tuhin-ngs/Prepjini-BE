@@ -1,6 +1,8 @@
 import type { Processor, WorkerOptions } from 'bullmq';
 import type { QueueName } from '../config/queue.config';
 import { emailProcessor } from './email.processor';
+import { generationProcessor } from '../modules/generation/processors/generate';
+import { verificationProcessor } from '../modules/generation/processors/verify';
 
 /** One BullMQ worker: which queue it reads, the function that handles a job, and its limits. */
 export interface ProcessorDef {
@@ -17,4 +19,6 @@ export interface ProcessorDef {
  */
 export const processors: ProcessorDef[] = [
   { queue: 'email', processor: emailProcessor, concurrency: 2, limiter: { max: 5, duration: 1000 } },
+  { queue: 'generation', processor: generationProcessor, concurrency: 2 },
+  { queue: 'verification', processor: verificationProcessor, concurrency: 3 },
 ];

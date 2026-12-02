@@ -28,7 +28,8 @@ export default defineConfig({
           name: 'integration',
           environment: 'node',
           include: ['tests/integration/**/*.int.test.ts'],
-          env: { NODE_ENV: 'test' },
+          // AI: fake provider, verification inline (no worker in tests)
+          env: { NODE_ENV: 'test', AI_PROVIDER: 'fake', AI_VERIFY_INLINE: 'true' },
           pool: 'forks',
           poolOptions: { forks: { singleFork: true } },
           testTimeout: 30_000,

@@ -124,7 +124,9 @@ afterAll(async () => {
 });
 
 describe('author (US-3.2)', () => {
-  it('teacher authors → shared bank, v1, goes to needs_review via the verification stub', async () => {
+  // AI_VERIFY_INLINE + fake provider: the fake verifier cannot solve this tower question, so
+  // it reports no_correct_option → needs_review (the S1 stub gave {skipped: true} instead).
+  it('teacher authors → shared bank, v1, goes to needs_review after AI verification', async () => {
     const res = await agents.teacher.post('/api/v1/questions').send(body());
     expect(res.status).toBe(201);
     const q = res.body.payload;
@@ -136,7 +138,13 @@ describe('author (US-3.2)', () => {
       source: 'teacher',
       createdBy: userIds.teacher,
     });
-    expect(q.verification).toMatchObject({ skipped: true });
+    expect(q.verification).toMatchObject({
+      model: 'fake-verify',
+      promptVersion: 'v1',
+      keyIndex: 0,
+      match: false,
+      issues: ['no_correct_option'],
+    });
     expect(q.options).toHaveLength(4);
     expect(q.options.filter((o: { isCorrect: boolean }) => o.isCorrect)).toHaveLength(1);
   });

@@ -3,11 +3,13 @@ import { bullConnectionOptions } from './redis';
 import { env } from './env';
 
 /**
- * Queue names. The AI developer adds `generation` / `verification` here (one line each)
- * and registers processors in src/workers/registry.ts.
+ * Queue names. Processors are registered in src/workers/registry.ts.
+ * generation = AI generation jobs (spec §6.5); verification = embed + verify one authored question.
  */
 export const QUEUE_NAMES = {
   email: 'email',
+  generation: 'generation',
+  verification: 'verification',
 } as const;
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
 

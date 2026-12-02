@@ -98,6 +98,8 @@ const schema = z.object({
   ),
   /** Optional Slack incoming-webhook URL for the 80% AI budget alert (email is always sent). */
   AI_ALERT_SLACK_WEBHOOK: z.preprocess((v) => (v === '' ? undefined : v), z.url().optional()),
+  /** true = verify authored questions inside the request instead of the queue (tests, local dev without a worker). */
+  AI_VERIFY_INLINE: bool(false),
   // Ollama (dev only)
   OLLAMA_URL: z.string().default('http://localhost:11434'),
   OLLAMA_GEN_MODEL: z.string().default('gemma3:4b'),
