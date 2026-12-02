@@ -33,7 +33,12 @@ export const LIMITS = { stem: [10, 800], option: [1, 300], explanation: [20, 150
 export const MIN_DEVANAGARI = 0.6;
 export const MIN_LATIN = 0.5;
 
-/** "All/none of the above", "both A and B" and Hindi equivalents (spec §6.6). Compared after normalize(). */
+/**
+ * "All/none of the above", "both A and B" and Hindi + Sanskrit equivalents (spec §6.6).
+ * Compared after normalize(). At runtime the list from app_settings is passed as the 2nd
+ * argument of staticChecks(). The Sanskrit entries await confirmation by the Sanskrit reviewer
+ * (AI-plan §11).
+ */
 export const DEFAULT_BANNED_PHRASES = [
   'all of the above',
   'none of the above',
@@ -45,6 +50,12 @@ export const DEFAULT_BANNED_PHRASES = [
   'उपर्युक्त सभी',
   'दोनों a और b',
   'उपरोक्त में से कोई नहीं',
+  // Sanskrit
+  'सर्वे उपर्युक्ताः',
+  'सर्वाणि उपर्युक्तानि',
+  'उपर्युक्तेषु कोऽपि न',
+  'एतेषु कोऽपि न',
+  'एतेषु किमपि न',
 ];
 
 /** Run every single-question rule; returns all failures (not just the first). */
@@ -116,3 +127,49 @@ export const staticChecks = (item: CheckItem, bannedPhrases = DEFAULT_BANNED_PHR
 };
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+// ---------------------------------------------------------------------------------------------
+// Batch rule (spec §6.6): the correct answer must not systematically be the longest option.
+// ---------------------------------------------------------------------------------------------
+
+/** Share of a batch above which the correct option being the longest counts as "systematic". */
+export const LONGEST_CORRECT_MAX_SHARE = 0.6;
+
+/** true when the correct option is strictly longer than every other option. */
+export const correctIsLongest = (item: Pick<CheckItem, 'options'>) => {
+  const correct = item.options.find((o) => o.isCorrect);
+  if (!correct) return false;
+  const len = (s: string) => [...normalize(s)].length;
+  return item.options.every((o) => o === correct || len(o.content) < len(correct.content));
+};
+
+/** Fisher–Yates with an injectable random source (deterministic in tests). */
+const shuffled = <T>(xs: readonly T[], random: () => number) => {
+  const a = [...xs];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+/**
+ * Batch-level check. If more than 60% of the items have the correct option as the longest one,
+ * reshuffle the canonical option positions of every item (auto-fix, not a rejection).
+ * Each option moves together with its `isCorrect` flag and `rationale`, so key and rationales
+ * stay aligned. Returns new item objects; the input is not mutated.
+ */
+export const batchChecks = <T extends Pick<CheckItem, 'options'>>(
+  items: readonly T[],
+  random: () => number = Math.random,
+): { items: T[]; reshuffled: boolean; longestCorrectShare: number } => {
+  if (items.length === 0) return { items: [], reshuffled: false, longestCorrectShare: 0 };
+  const share = items.filter(correctIsLongest).length / items.length;
+  if (share <= LONGEST_CORRECT_MAX_SHARE)
+    return { items: [...items], reshuffled: false, longestCorrectShare: share };
+  return {
+    items: items.map((it) => ({ ...it, options: shuffled(it.options, random) })),
+    reshuffled: true,
+    longestCorrectShare: share,
+  };
+};
