@@ -113,6 +113,20 @@ export const invalidatePoolCache = async (bucket: Bucket): Promise<void> => {
 
 // ================================================================ verification queue
 /**
+ * Put one "verify this question" job on the `verification` queue, ALWAYS (ignores
+ * AI_VERIFY_INLINE) and THROWS if Redis/BullMQ refuses it. Used by enqueueVerification below
+ * and by the backfill script's --queue mode, which needs to know when adding a job failed.
+ * The BullMQ job id includes Date.now(), so verifying the same question again later (e.g. after
+ * an edit) is a new job, not a silently ignored duplicate.
+ */
+export const addVerificationJob = (questionId: string) =>
+  getQueue(QUEUE_NAMES.verification).add(
+    'verify',
+    { questionId },
+    { jobId: `verify-${questionId}-${Date.now()}` },
+  );
+
+/**
  * Queue embed + near-duplicate check + AI verification for a teacher-authored/imported question
  * (AI-plan S2 item 4). The processor ends with questionbank.setVerification().
  * Never throws: a failed enqueue must not fail the teacher's save (the question then stays
@@ -131,11 +145,7 @@ export const enqueueVerification = async (questionId: string): Promise<void> => 
       await runVerification(questionId, { lastAttempt: true });
       return;
     }
-    await getQueue(QUEUE_NAMES.verification).add(
-      'verify',
-      { questionId },
-      { jobId: `verify-${questionId}-${Date.now()}` },
-    );
+    await addVerificationJob(questionId);
   } catch (err) {
     logger.error('[generation] enqueueVerification failed', { questionId, error: (err as Error).message });
   }

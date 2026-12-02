@@ -18,7 +18,8 @@
  *                       (Stub-verified questions are picked up regardless of age.)
  *   --queue             do not call the AI here; just add a verification job per question to the
  *                       BullMQ queue so the running worker does the work (needs a worker running).
- *                       Note: if AI_VERIFY_INLINE=true, enqueueVerification verifies inline anyway.
+ *                       Always queues, even when AI_VERIFY_INLINE=true. A job that could not be
+ *                       added (e.g. Redis down) is counted as "queue_failed" and logged.
  *   --dry               only count and print how many questions need verification; change nothing.
  * Rejected and retired questions are never picked up.
  *
@@ -26,7 +27,7 @@
  *   42 question(s) need verification
  *     25/42
  *   done: {"auto_verified":30,"needs_review":12}
- * With --queue the tally is {"queued":42}. A status of "skipped" means the question disappeared
+ * With --queue the tally is {"queued":42} (plus "queue_failed" if some could not be added). A status of "skipped" means the question disappeared
  * or has no correct option, so there was nothing to verify.
  *
  * Exit codes: 0 = finished (individual AI failures do not fail the run: those questions are saved
@@ -42,7 +43,7 @@
 import { closeQueues } from '../../src/config/queue.config';
 import { closeRedis, connectRedis } from '../../src/config/redis';
 import { closeDb, initDb } from '../../src/db';
-import { enqueueVerification } from '../../src/modules/generation/service';
+import { addVerificationJob } from '../../src/modules/generation/service';
 import { runVerification } from '../../src/modules/generation/processors/verify';
 import * as questionbank from '../../src/modules/questionbank/service';
 import { intArg, parseArgs, say } from './lib';
@@ -67,9 +68,15 @@ const main = async () => {
   for (const [i, id] of ids.entries()) {
     if (args.queue) {
       // Hand the work to the background worker (it will meter and save the result itself).
-      // enqueueVerification logs (does not throw) if adding the job fails, so it still counts here.
-      await enqueueVerification(id);
-      tally.queued = (tally.queued ?? 0) + 1;
+      // addVerificationJob always queues (even with AI_VERIFY_INLINE=true) and throws on failure,
+      // so failures are counted separately instead of being reported as "queued".
+      try {
+        await addVerificationJob(id);
+        tally.queued = (tally.queued ?? 0) + 1;
+      } catch (err) {
+        console.error(`could not queue ${id}: ${(err as Error).message}`);
+        tally.queue_failed = (tally.queue_failed ?? 0) + 1;
+      }
     } else {
       // Verify right here. lastAttempt: true → if the AI call fails, store a "verification_failed"
       // result (question goes to needs_review) instead of throwing; there is no retry queue here.
