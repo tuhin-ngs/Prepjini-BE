@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@asteasolutions/zod-to-openapi": "^8.5.0",
+    "@google/genai": "^3.6.1",
     "bcryptjs": "^3.0.3",
     "bullmq": "^5.81.6",
     "compression": "^1.8.2",
