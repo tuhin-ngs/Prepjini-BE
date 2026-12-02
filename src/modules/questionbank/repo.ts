@@ -209,6 +209,76 @@ export const recentStemsSystem = async (
     })
   ).map((q) => q.stem);
 
+/** System-only: store a question's embedding (pgvector text form '[…]'). */
+export const setEmbeddingSystem = (id: string, vector: string) =>
+  sequelize.query('UPDATE questions SET embedding = CAST(:vector AS vector) WHERE id = :id', {
+    replacements: { id, vector },
+  });
+
+/**
+ * System-only: nearest live questions by cosine similarity (1 = identical) in one subtopic +
+ * language. Exact scan on purpose: a bucket is small (hundreds of rows) and the HNSW index
+ * post-filters by subtopic, so it can return too few rows; `+ 0` keeps the planner off it.
+ * `sharedOrTenant`: limit to the shared bank plus that tenant (undefined = every tenant).
+ */
+export const nearestSystem = (
+  where: { subtopicId: string; language: Language; excludeId?: string; sharedOrTenant?: string | null },
+  vector: string,
+  limit: number,
+) => {
+  const clauses = [
+    'subtopic_id = :subtopicId',
+    'language = :language',
+    "status NOT IN ('rejected', 'retired')",
+    'embedding IS NOT NULL',
+  ];
+  if (where.excludeId) clauses.push('id <> :excludeId');
+  if (where.sharedOrTenant !== undefined) {
+    clauses.push(
+      where.sharedOrTenant
+        ? '(owner_tenant_id IS NULL OR owner_tenant_id = :tenantId)'
+        : 'owner_tenant_id IS NULL',
+    );
+  }
+  return sequelize.query<{ id: string; similarity: number }>(
+    `SELECT id, 1 - (embedding <=> CAST(:vector AS vector)) AS similarity
+       FROM questions
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY (embedding <=> CAST(:vector AS vector)) + 0
+      LIMIT :limit`,
+    {
+      replacements: {
+        vector,
+        limit,
+        subtopicId: where.subtopicId,
+        language: where.language,
+        excludeId: where.excludeId ?? null,
+        tenantId: where.sharedOrTenant ?? null,
+      },
+      type: QueryTypes.SELECT,
+    },
+  );
+};
+
+/** System-only: a question's stored embedding as pgvector text, or null. */
+export const embeddingOfSystem = async (id: string) => {
+  const rows = await sequelize.query<{ embedding: string | null }>(
+    'SELECT embedding::text AS embedding FROM questions WHERE id = :id',
+    { replacements: { id }, type: QueryTypes.SELECT },
+  );
+  return rows[0]?.embedding ?? null;
+};
+
+/** System-only: ids of a generation job's questions in one status (resume after a crash). */
+export const idsByJobSystem = async (jobId: string, status: QuestionStatus) =>
+  (
+    await Question.findAll({
+      where: { generationJobId: jobId, status },
+      attributes: ['id'],
+      order: [['createdAt', 'ASC']],
+    })
+  ).map((q) => q.id);
+
 // ---------------------------------------------------------------- reviews / reports
 export const addReview = (
   data: { questionId: string; reviewerId: string; action: QuestionReview['action']; comment?: string | null },

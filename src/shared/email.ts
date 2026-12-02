@@ -1,6 +1,6 @@
 import { getQueue, QUEUE_NAMES } from '../config/queue.config';
 
-export type EmailTemplate = 'password_reset' | 'welcome';
+export type EmailTemplate = 'password_reset' | 'welcome' | 'ai_budget_alert';
 
 export interface EmailJob {
   template: EmailTemplate;

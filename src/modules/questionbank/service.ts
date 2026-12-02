@@ -790,7 +790,74 @@ export const findByHash = async (hash: string) => {
 };
 
 /**
- * Top-k similar questions (same subtopic + language) by embedding cosine (AI-plan S2 item 6).
- * TODO(AI dev): needs questions.embedding; returns [] until then.
+ * Top-k similar questions (same subtopic + language) by embedding cosine (spec §7.3, AI-plan S2
+ * item 6). Only questions a viewer of this question may also see: the shared bank plus the
+ * question's own tenant. [] when the question has no embedding yet.
  */
-export const findSimilar = async (_questionId: string, _k = 3): Promise<QuestionSummaryDto[]> => [];
+export const findSimilar = async (questionId: string, k = 3): Promise<QuestionSummaryDto[]> => {
+  const q = await repo.findById(questionId);
+  if (!q) return [];
+  const vector = await repo.embeddingOfSystem(questionId);
+  if (!vector) return [];
+  const near = await repo.nearestSystem(
+    {
+      subtopicId: q.subtopicId,
+      language: q.language,
+      excludeId: q.id,
+      sharedOrTenant: q.ownerTenantId ?? null,
+    },
+    vector,
+    k,
+  );
+  const byId = new Map((await repo.findByIds(near.map((n) => n.id))).map((x) => [x.id, x]));
+  return summarize(near.map((n) => byId.get(n.id)).filter((x): x is Question => !!x));
+};
+
+// ---- AI pipeline helpers (written by the AI dev, reviewed by the BE dev; AI-plan §2) ----
+
+/** System-only: store a question's embedding (number[] of EMBEDDING_DIM). */
+export const setEmbedding = async (questionId: string, vector: number[]) => {
+  await repo.setEmbeddingSystem(questionId, `[${vector.join(',')}]`);
+};
+
+/**
+ * System-only: live questions in this subtopic + language whose embedding has cosine similarity
+ * ≥ threshold with `vector`, most similar first (all tenants, same scope as q_hash_live).
+ */
+export const findNearDuplicates = async (
+  bucket: Pick<BucketKey, 'subtopicId' | 'language'>,
+  vector: number[],
+  threshold: number,
+  opts: { limit?: number; excludeId?: string } = {},
+) => {
+  const rows = await repo.nearestSystem(
+    { subtopicId: bucket.subtopicId, language: bucket.language, excludeId: opts.excludeId },
+    `[${vector.join(',')}]`,
+    opts.limit ?? 1,
+  );
+  return rows
+    .map((r) => ({ id: r.id, similarity: Number(r.similarity) }))
+    .filter((r) => r.similarity >= threshold);
+};
+
+/** System-only: ids of a generation job's questions in a status (resume after a crash). */
+export const listByJob = (jobId: string, status: QuestionStatus) => repo.idsByJobSystem(jobId, status);
+
+/** System-only: what the verifier needs (key kept separate; it is never sent to the model). */
+export const getForVerification = async (questionId: string) => {
+  const q = await repo.findById(questionId);
+  if (!q) return null;
+  const options = (await repo.findOptions([q.id])).get(q.id) ?? [];
+  return {
+    id: q.id,
+    ownerTenantId: q.ownerTenantId ?? null,
+    createdBy: q.createdBy ?? null,
+    subtopicId: q.subtopicId,
+    language: q.language,
+    difficulty: q.difficulty,
+    status: q.status,
+    stem: q.stem,
+    options: options.map((o) => o.content),
+    keyIndex: options.findIndex((o) => o.isCorrect),
+  };
+};

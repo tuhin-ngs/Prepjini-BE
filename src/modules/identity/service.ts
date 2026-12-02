@@ -95,6 +95,12 @@ export const resolveAuthUser = async (token: string): Promise<Express.AuthUser> 
 export const isPlatformTenant = async (tenantId: string): Promise<boolean> =>
   (await repo.getPlatformTenant()).id === tenantId;
 
+/** Id of the Prepjini platform tenant (AI metering of shared-bank work). */
+export const platformTenantId = async (): Promise<string> => (await repo.getPlatformTenant()).id;
+
+/** Emails of active super admins (AI budget alerts, spec §6.8). */
+export const superAdminEmails = (): Promise<string[]> => repo.findActiveEmailsByRole('super_admin');
+
 /** id → full name for many users (for showing "who did it" in other modules). */
 export const getUserNames = (ids: string[]): Promise<Map<string, string>> =>
   repo.findUserNamesGlobal([...new Set(ids)]);
