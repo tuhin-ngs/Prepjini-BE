@@ -72,6 +72,13 @@ describe('HTTP envelope and error handling', () => {
         '/api/v1/review-queue',
         '/api/v1/buckets/{subtopicId}/health',
         '/api/v1/admin/audit-log',
+        '/api/v1/generation/plan',
+        '/api/v1/generation/jobs',
+        '/api/v1/generation/jobs/{id}',
+        '/api/v1/generation/jobs/{id}/events',
+        '/api/v1/generation/jobs/{id}/cancel',
+        '/api/v1/admin/ai-usage',
+        '/api/v1/admin/settings',
       ]),
     );
   });

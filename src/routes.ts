@@ -8,6 +8,7 @@ import { adminUsersRouter, authRouter } from './modules/identity/routes';
 import { taxonomyRouter } from './modules/taxonomy/routes';
 import { adminAuditLogRouter } from './modules/admin/routes';
 import { bucketsRouter, questionsRouter, reviewQueueRouter } from './modules/questionbank/routes';
+import { adminAiUsageRouter, adminSettingsRouter, generationRouter } from './modules/generation/routes';
 
 /** Everything under /api/v1. Each module exports its routers; mount them here. */
 export const apiRouter = Router();
@@ -40,4 +41,6 @@ apiRouter.use('/taxonomy', taxonomyRouter);
 apiRouter.use('/questions', questionsRouter);
 apiRouter.use('/review-queue', reviewQueueRouter);
 apiRouter.use('/buckets', bucketsRouter);
-// AI dev: apiRouter.use('/generation', generationRouter);
+apiRouter.use('/generation', generationRouter);
+apiRouter.use('/admin/ai-usage', adminAiUsageRouter);
+apiRouter.use('/admin/settings', adminSettingsRouter);
