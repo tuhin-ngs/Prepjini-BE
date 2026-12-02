@@ -859,6 +859,13 @@ export const listUnverified = (stuckBefore: Date, limit = 500) => repo.unverifie
 export const listByJob = (jobId: string, status: QuestionStatus) => repo.idsByJobSystem(jobId, status);
 
 /**
+ * System-only: `{ total, flagged }` = questions a generation job saved so far, and how many of
+ * them its verifier flagged. The generate worker uses it to rebuild the job's counters when a
+ * run resumes after a crash (see processors/generate.ts, step 4).
+ */
+export const jobQuestionStats = (jobId: string) => repo.jobStatsSystem(jobId);
+
+/**
  * System-only: what the verifier needs (key kept separate; it is never sent to the model).
  * Returns null if the question does not exist. `options` are the option texts in canonical position order;
  * keyIndex is the position of the correct one (-1 if none is marked correct).

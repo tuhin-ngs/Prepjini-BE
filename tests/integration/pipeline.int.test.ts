@@ -480,6 +480,37 @@ describe('generate processor (spec §6.5, US-2.2–2.4)', () => {
     }
     expect(await Question.count({ where: { generationJobId: jobId } })).toBe(10);
   });
+
+  // Scenario (regression for the crash-resume undercount): the worker crashed AFTER a batch was
+  // saved to the bank but BEFORE the job row's counters were saved, so the job row still says
+  // acceptedCount 0 although 2 questions exist for it.
+  // Steps: create a job for bucket 10; insert 2 questions for it; DON'T update its counters;
+  // run it again.
+  // Expect: the worker rebuilds its counters from the bank (jobQuestionStats), so the job stops
+  // at its target: exactly 10 questions and acceptedCount 10, not 12 (one extra batch).
+  it('resume rebuilds counters from the bank when they were not saved (no overshoot)', async () => {
+    const res = await agents.admin.post('/api/v1/generation/jobs').send(want(10, 10)).expect(201);
+    const jobId = res.body.payload.jobId as string;
+    const { items } = await new FakeGenerator({ seed: 777 }).generate({
+      subject: 's',
+      chapter: 'c',
+      topic: 't',
+      subtopic: 'x',
+      grades: [9],
+      language: 'en',
+      difficulty: 2,
+      count: 2,
+      avoidStems: [],
+    });
+    await questionbank.insertGeneratedBatch(
+      { tenantId: platformId, userId: users.admin.id, role: 'content_admin' },
+      jobId,
+      items.map((q) => toBankItem(q, bucket(10), 'fake-generate')),
+    );
+    expect(await runGenerationJob(jobId, fakeRun)).toBe('completed');
+    expect(await Question.count({ where: { generationJobId: jobId } })).toBe(10);
+    expect((await GenerationJob.findByPk(jobId))!.acceptedCount).toBe(10);
+  });
 });
 
 describe('cancel', () => {

@@ -320,6 +320,23 @@ export const idsByJobSystem = async (jobId: string, status: QuestionStatus) =>
     })
   ).map((q) => q.id);
 
+/**
+ * System-only: how many questions a generation job has saved, and how many of them the
+ * verifier flagged (its answer did not match the key, or verification failed). Counts every
+ * status, because a reviewer may already have published or rejected some of them.
+ * Used to rebuild a job's counters after a crash (the DB is the truth, not the job row).
+ */
+export const jobStatsSystem = async (jobId: string) => {
+  const [row] = await sequelize.query<{ total: string; flagged: string }>(
+    `SELECT COUNT(*) AS total,
+            COUNT(*) FILTER (WHERE status = 'needs_review' OR (verification->>'match') = 'false') AS flagged
+       FROM questions
+      WHERE generation_job_id = :jobId`,
+    { replacements: { jobId }, type: QueryTypes.SELECT },
+  );
+  return { total: Number(row?.total ?? 0), flagged: Number(row?.flagged ?? 0) };
+};
+
 // ---------------------------------------------------------------- reviews / reports
 export const addReview = (
   data: { questionId: string; reviewerId: string; action: QuestionReview['action']; comment?: string | null },

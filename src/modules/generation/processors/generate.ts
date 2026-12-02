@@ -214,8 +214,15 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
     if (!q) continue;
     const v = await verifyOne(q.stem, q.options, q.keyIndex);
     await questionbank.setVerification(id, v.json as unknown as Record<string, unknown>, v.status);
-    if (v.status === 'needs_review') counters.flagged++;
   }
+  // Rebuild accepted/flagged from the questions actually saved for this job. The job row's
+  // counters are written only after a whole batch is done (step 5), so a crash between
+  // "batch saved to the bank" and "counters saved" left them too low; without this the job
+  // would generate up to one extra batch past its target. For a fresh job both are 0.
+  // max() keeps the stored value if it is somehow higher (never count backwards).
+  const saved = await questionbank.jobQuestionStats(jobId);
+  counters.accepted = Math.max(counters.accepted, saved.total);
+  counters.flagged = Math.max(counters.flagged, saved.flagged);
 
   // State for this run only: embeddings and content hashes of items kept so far (to catch
   // duplicates inside the job before they reach the DB), and the saturation streak.
