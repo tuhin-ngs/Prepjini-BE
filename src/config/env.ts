@@ -73,39 +73,79 @@ const schema = z.object({
   // Swagger
   API_DOCS_ENABLED: bool(true),
 
-  // AI (owned by the AI developer; parsed here so the whole app shares one env loader)
-  // ollama = dev-only local models (AI-plan §4 item 4b); refused in production below.
+  // ================================================================= AI (spec §19, AI-plan)
+  // Owned by the AI developer; parsed here so the whole app shares one env loader.
+  // Full explanation of every key, all possible values and their effect: .env.example
+  // and docs/AI-setup-guide.md. Values in app_settings (admin console) override the
+  // budget/pool/threshold keys below at runtime (src/modules/generation/settings.ts).
+
+  /**
+   * Which AI answers generate/verify/embed calls (src/ai/index.ts):
+   * - 'fake'   (default): built-in deterministic fixtures. Free, instant, offline. Tests and CI.
+   * - 'ollama': local models through Ollama. Free but slow; DEV ONLY (refused in production below).
+   * - 'gemini': real Google Gemini. Paid; needs GEMINI_API_KEY (or GOOGLE_CLOUD_PROJECT) + model ids.
+   */
   AI_PROVIDER: z.enum(['gemini', 'fake', 'ollama']).default('fake'),
+  /** Gemini Developer API key (paid tier). Set = use the Developer API. Empty = try Vertex AI. Secret: never log or commit. */
   GEMINI_API_KEY: z.string().optional(),
+  /** Google Cloud project for Vertex AI (production). Used only when GEMINI_API_KEY is empty. */
   GOOGLE_CLOUD_PROJECT: z.string().optional(),
+  /** Vertex AI region, e.g. asia-south1 (Mumbai). Used only with GOOGLE_CLOUD_PROJECT. */
   GOOGLE_CLOUD_LOCATION: z.string().optional(),
+  /** Writer model id (Flash tier): writes the questions. Required when AI_PROVIDER=gemini. */
   GEMINI_GEN_MODEL: z.string().optional(),
+  /** Checker model id (Pro/reasoning tier): solves each question without the key. Required for gemini. */
   GEMINI_VERIFY_MODEL: z.string().optional(),
+  /** Embedding model id: text → EMBEDDING_DIM numbers (dedupe, similar questions). Required for gemini. */
   GEMINI_EMBED_MODEL: z.string().optional(),
+  /** Numbers per embedding. MUST equal the DB column vector(768); changing it needs a re-embed of every question. */
   EMBEDDING_DIM: z.coerce.number().int().default(768),
+  /** JSON price list {"<model>": {"input": USD per 1M tokens, "output": USD per 1M tokens}}. '{}' = all costs recorded as 0 (budget cap cannot work). */
   MODEL_PRICING: z.string().default('{}'),
+  /** Platform-wide AI spend cap per IST day (USD). 80% → alert email; 100% → new jobs refused (402), running jobs pause until midnight IST. */
   AI_DAILY_BUDGET_USD: z.coerce.number().default(20),
+  /** Random-per-student papers need count × this many published questions in the bank (spec §6.4). */
   POOL_MULTIPLIER: z.coerce.number().default(2),
+  /** A shortfall is rounded up to a multiple of this, so the bank grows in useful chunks (26 → 30). */
   MIN_BATCH: z.coerce.number().int().default(10),
+  /** Max questions one on-demand job may add (seed jobs: up to 200). */
   MAX_JOB_SIZE: z.coerce.number().int().default(50),
+  /** Default target bucket size for admin seed jobs, and the "target" shown in bucket health. */
   SEED_TARGET: z.coerce.number().int().default(100),
+  /** Cosine similarity (0–1) at or above which a new question is a near-duplicate and is dropped. */
   DEDUPE_SIMILARITY: z.coerce.number().default(0.92),
+  /** The checker must agree with the key AND be at least this sure (0–1) for auto_verified; else needs_review. */
   VERIFY_MIN_CONFIDENCE: z.coerce.number().default(0.7),
-  /** Optional cap on the verifier's thinking tokens (thinking is billed as output). */
+  /**
+   * Optional cap on the checker's "thinking" tokens (billed as output). Empty = no cap (model
+   * decides). 0 = thinking off (cheapest, less accurate on maths). Bigger = more careful, costlier.
+   * Empty string is treated as "not set" (the preprocess step), so `GEMINI_VERIFY_THINKING_BUDGET=` is valid.
+   */
   GEMINI_VERIFY_THINKING_BUDGET: z.preprocess(
     (v) => (v === '' || v === undefined ? undefined : v),
     z.coerce.number().int().min(0).optional(),
   ),
-  /** Optional Slack incoming-webhook URL for the 80% AI budget alert (email is always sent). */
+  /** Optional Slack incoming-webhook URL for the 80% AI budget alert (email is always sent). Empty = no Slack. */
   AI_ALERT_SLACK_WEBHOOK: z.preprocess((v) => (v === '' ? undefined : v), z.url().optional()),
-  /** true = verify authored questions inside the request instead of the queue (tests, local dev without a worker). */
+  /**
+   * How teacher-authored questions get verified:
+   * - false (default): queued; the worker (`npm run worker`) verifies them. Fast saves; the question
+   *   stays `generated` until the worker runs.
+   * - true: verified inside the save request. No worker needed, but saves wait for the AI call.
+   *   Used by the integration tests and handy for local dev without a worker.
+   */
   AI_VERIFY_INLINE: bool(false),
-  // Ollama (dev only)
+
+  // ---------------- Ollama (only used when AI_PROVIDER=ollama; local development only)
+  /** Where Ollama listens (its default port is 11434). */
   OLLAMA_URL: z.string().default('http://localhost:11434'),
+  /** Local writer model (must be pulled: `ollama pull gemma3:4b`). */
   OLLAMA_GEN_MODEL: z.string().default('gemma3:4b'),
+  /** Local checker model (`ollama pull qwen3:4b`). A different family from the writer = a more independent check. */
   OLLAMA_VERIFY_MODEL: z.string().default('qwen3:4b'),
-  /** Empty = fall back to the fake embedder (until `ollama pull embeddinggemma`). */
+  /** Local embedding model (768 dims). Empty, or not pulled yet = fall back to the fake embedder (with a warning). */
   OLLAMA_EMBED_MODEL: z.string().default('embeddinggemma'),
+  /** true = qwen3 "thinks" before answering (slower on CPU, checks better); false (default) = faster. */
   OLLAMA_VERIFY_THINK: bool(false),
 
   // Later sprints
@@ -121,6 +161,8 @@ if (!parsed.success) {
   for (const issue of parsed.error.issues) console.error(`  - ${issue.path.join('.')}: ${issue.message}`);
   process.exit(1);
 }
+// Safety net (AI-plan §4 item 4b): local Ollama models are never allowed to write questions for
+// real users. Production must use gemini (or fake, which only makes sense in tests).
 if (parsed.data.NODE_ENV === 'production' && parsed.data.AI_PROVIDER === 'ollama') {
   console.error('Invalid environment configuration:\n  - AI_PROVIDER: ollama is for local development only');
   process.exit(1);
