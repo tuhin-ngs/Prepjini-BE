@@ -71,6 +71,7 @@ describe('HTTP envelope and error handling', () => {
         '/api/v1/questions/reports/{id}',
         '/api/v1/review-queue',
         '/api/v1/buckets/{subtopicId}/health',
+        '/api/v1/admin/audit-log',
       ]),
     );
   });

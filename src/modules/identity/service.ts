@@ -95,6 +95,10 @@ export const resolveAuthUser = async (token: string): Promise<Express.AuthUser> 
 export const isPlatformTenant = async (tenantId: string): Promise<boolean> =>
   (await repo.getPlatformTenant()).id === tenantId;
 
+/** id → full name for many users (for showing "who did it" in other modules). */
+export const getUserNames = (ids: string[]): Promise<Map<string, string>> =>
+  repo.findUserNamesGlobal([...new Set(ids)]);
+
 // ---------------------------------------------------------------- auth flows
 /** Student self-signup into the platform tenant. Teachers/admins are created by an admin. */
 export const signup = async (input: SignupBody, ip?: string) => {

@@ -33,6 +33,13 @@ export const findUserForAuth = (id: string) => User.findByPk(id);
 /** Lookup by email across all tenants (login/signup only). */
 export const findUserByEmailGlobal = (email: string) => User.findOne({ where: { email } });
 
+/** id → full name for many users at once, any tenant (display only, e.g. audit log actors). */
+export const findUserNamesGlobal = async (ids: string[]) => {
+  if (!ids.length) return new Map<string, string>();
+  const rows = await User.findAll({ where: { id: ids }, attributes: ['id', 'fullName'] });
+  return new Map(rows.map((u) => [u.id, u.fullName]));
+};
+
 // ---------- users: tenant-scoped ----------
 export const findUserById = (ctx: Ctx, id: string, t?: Transaction) =>
   User.findOne({ where: { id, tenantId: ctx.tenantId }, transaction: t });

@@ -6,6 +6,7 @@ import { pingRedis } from './config/redis';
 import { sendSuccess } from './shared/response';
 import { adminUsersRouter, authRouter } from './modules/identity/routes';
 import { taxonomyRouter } from './modules/taxonomy/routes';
+import { adminAuditLogRouter } from './modules/admin/routes';
 import { bucketsRouter, questionsRouter, reviewQueueRouter } from './modules/questionbank/routes';
 
 /** Everything under /api/v1. Each module exports its routers; mount them here. */
@@ -34,6 +35,7 @@ docRoute({
 // ---- modules ----
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/admin/users', adminUsersRouter);
+apiRouter.use('/admin/audit-log', adminAuditLogRouter);
 apiRouter.use('/taxonomy', taxonomyRouter);
 apiRouter.use('/questions', questionsRouter);
 apiRouter.use('/review-queue', reviewQueueRouter);
