@@ -72,6 +72,8 @@ describe('HTTP envelope and error handling', () => {
         '/api/v1/review-queue',
         '/api/v1/buckets/{subtopicId}/health',
         '/api/v1/admin/audit-log',
+        // AI generation + admin AI endpoints (AI-plan S2): must be documented in the OpenAPI spec
+        // so the FE team can see and call them.
         '/api/v1/generation/plan',
         '/api/v1/generation/jobs',
         '/api/v1/generation/jobs/{id}',

@@ -126,6 +126,7 @@ afterAll(async () => {
 describe('author (US-3.2)', () => {
   // AI_VERIFY_INLINE + fake provider: the fake verifier cannot solve this tower question, so
   // it reports no_correct_option → needs_review (the S1 stub gave {skipped: true} instead).
+  // (The fake verifier only solves "$a + b$" stems; for anything else it answers "none".)
   it('teacher authors → shared bank, v1, goes to needs_review after AI verification', async () => {
     const res = await agents.teacher.post('/api/v1/questions').send(body());
     expect(res.status).toBe(201);
@@ -138,6 +139,8 @@ describe('author (US-3.2)', () => {
       source: 'teacher',
       createdBy: userIds.teacher,
     });
+    // A real verification JSON is stored: which model/prompt checked it, the key (option 0),
+    // no match with the verifier's answer, and the blocking issue that sent it to review.
     expect(q.verification).toMatchObject({
       model: 'fake-verify',
       promptVersion: 'v1',

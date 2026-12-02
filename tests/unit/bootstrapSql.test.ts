@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import {
+  // AI tables (generation_jobs, ai_usage_ledger): their enum lists are checked below too.
   ACTIVE_JOB_STATUSES,
   AI_PROVIDERS,
   AI_PURPOSES,
@@ -38,8 +39,12 @@ describe('bootstrap.sql CHECK lists match src/shared/enums.ts', () => {
     ['question_reviews.action', `action IN (${sqlList(REVIEW_ACTIONS)})`],
     ['question_reports.reason', `reason IN (${sqlList(REPORT_REASONS)})`],
     ['question_reports.status', `status IN (${sqlList(REPORT_STATUSES)})`],
+    // AI tables (AI-plan S1). If someone adds a job status, provider or purpose in enums.ts but
+    // forgets bootstrap.sql, Postgres would reject the new value at runtime; this catches it early.
     ['generation_jobs.kind', `kind IN (${sqlList(GENERATION_JOB_KINDS)})`],
     ['generation_jobs.status', `status IN (${sqlList(GENERATION_JOB_STATUSES)})`],
+    // The partial unique index that allows only one active (queued/running/paused) job per
+    // bucket must use the same "active" list as the code, or the one-job-per-bucket guard breaks.
     ['one_active_job_per_bucket', `WHERE status IN (${sqlList(ACTIVE_JOB_STATUSES)})`],
     ['ai_usage_ledger.provider', `provider IN (${sqlList(AI_PROVIDERS)})`],
     ['ai_usage_ledger.purpose', `purpose IN (${sqlList(AI_PURPOSES)})`],
