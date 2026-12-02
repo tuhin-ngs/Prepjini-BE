@@ -28,6 +28,10 @@ export const errorHandler = (err: unknown, req: Request, res: Response, _next: N
 
   if (err instanceof AppError) {
     if (err.statusCode >= 500) logger.error(err.message, { code: err.code, stack: err.stack });
+    // 429 thrown from a service (e.g. the per-email login lock): tell the client when to retry
+    const retryAfter = (err.details as { retryAfterSec?: unknown } | undefined)?.retryAfterSec;
+    if (err.statusCode === 429 && typeof retryAfter === 'number')
+      res.setHeader('Retry-After', String(retryAfter));
     return sendError(res, err.statusCode, err.code, err.message, err.details);
   }
 

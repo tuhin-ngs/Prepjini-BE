@@ -198,11 +198,28 @@ const afterCommit = (fn: () => Promise<void>) =>
 export const getQuestion = async (ctx: Ctx, id: string): Promise<QuestionDetailDto> => {
   const actor = await actorOf(ctx);
   const q = await loadVisible(actor, id);
-  const [[summary], versions, reviews] = await Promise.all([
+  const [[summary], versions, reviews, near] = await Promise.all([
     summarize([q]),
     repo.findVersions(q.rootQuestionId ?? q.id),
     repo.findReviews(q.id),
+    // findSimilar returns every live question in scope, incl. other teachers' drafts, so ask for
+    // more than needed and keep only those this viewer may see (spec §7.3 "top-3 similar").
+    findSimilar(q.id, SIMILAR_LOOKAHEAD),
   ]);
+  const similar = near
+    .filter((s) =>
+      canSee(
+        {
+          status: s.status,
+          createdBy: s.createdBy,
+          ownerTenantId: s.ownerTenantId,
+          retiredReason: null,
+          adminVerified: s.adminVerified,
+        },
+        actor,
+      ),
+    )
+    .slice(0, SIMILAR_SHOWN);
   return {
     ...summary!,
     explanation: q.explanation,
@@ -233,8 +250,13 @@ export const getQuestion = async (ctx: Ctx, id: string): Promise<QuestionDetailD
       createdAt: r.createdAt.toISOString(),
     })),
     stats: { usageCount: null, pValue: null },
+    similar,
   };
 };
+
+/** How many similar questions the detail shows, and how many are fetched before the visibility filter. */
+const SIMILAR_SHOWN = 3;
+const SIMILAR_LOOKAHEAD = 10;
 
 /** GET /questions: bank search with filters, highlights and cursor paging (scope + visibility applied). */
 export const listQuestions = async (

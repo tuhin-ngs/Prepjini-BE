@@ -312,6 +312,32 @@ describe('edit and versions (US-3.4)', () => {
   });
 });
 
+describe('similar questions in the detail (spec §7.3, BE-plan S2)', () => {
+  // Verification runs inline in tests (AI_VERIFY_INLINE), which also stores each question's
+  // embedding, so these two near-identical questions are each other's closest match.
+  it("shows up to 3 similar questions; teachers never see another teacher's draft", async () => {
+    const a = await author(agents.teacher, {
+      stem: 'Similar probe: a ladder leans on a wall at $60^\\circ$. Find the height it reaches on the wall.',
+    });
+    const b = await author(agents.teacher2, {
+      stem: 'Similar probe: a ladder leans on a wall at $60^\\circ$. Find the height that it reaches on the wall.',
+    });
+    const ids = (res: request.Response) => res.body.payload.similar.map((s: { id: string }) => s.id);
+
+    const asAdmin = await agents.admin.get(`/api/v1/questions/${a.id}`);
+    expect(asAdmin.status).toBe(200);
+    expect(asAdmin.body.payload.similar.length).toBeLessThanOrEqual(3);
+    expect(ids(asAdmin)).toContain(b.id); // admins see every draft in scope
+    expect(ids(asAdmin)).not.toContain(a.id); // never itself
+
+    const asTeacher = await agents.teacher.get(`/api/v1/questions/${a.id}`);
+    expect(ids(asTeacher)).not.toContain(b.id); // teacher2's draft stays hidden
+    for (const s of asTeacher.body.payload.similar) {
+      expect(s.status === 'published' || s.createdBy === userIds.teacher).toBe(true);
+    }
+  });
+});
+
 describe('reports and the review queue (US-3.5, spec §7.4)', () => {
   let published: string;
 

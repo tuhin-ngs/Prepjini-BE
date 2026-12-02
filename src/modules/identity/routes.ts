@@ -43,7 +43,9 @@ docRoute({
 
 authRouter.post(
   '/login',
-  rateLimit({ name: 'auth.login', windowSec: 60, max: 10 }),
+  // Per IP: generous, so a whole school behind one IP can log in together. Password guessing is
+  // stopped per email in service.login (5 failed attempts → locked for 15 minutes).
+  rateLimit({ name: 'auth.login', windowSec: 60, max: 100 }),
   validate({ body: LoginBody }),
   c.login,
 );
@@ -53,6 +55,10 @@ docRoute({
   tag: 'Auth',
   auth: false,
   summary: 'Log in (sets the HTTP-only jwt cookie)',
+  description:
+    'Limits: 100 requests/min per IP, and 5 failed attempts per email lock that email for 15 min ' +
+    '(counted from the first failure; a successful login clears it). 429 responses carry a ' +
+    'Retry-After header and details.retryAfterSec.',
   body: LoginBody,
   response: UserPayload,
   errors: [403, 429],

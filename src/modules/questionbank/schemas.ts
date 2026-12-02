@@ -102,6 +102,11 @@ export const QuestionDetailDto = QuestionSummaryDto.extend({
     }),
   ),
   stats: z.object({ usageCount: z.number().int().nullable(), pValue: z.number().nullable() }),
+  similar: z.array(QuestionSummaryDto).openapi({
+    description:
+      'Up to 3 most similar questions (same subtopic + language, by embedding), for the review screen. ' +
+      'Only questions the viewer may see; empty until this question has an embedding.',
+  }),
 }).openapi('QuestionDetail');
 export type QuestionDetailDto = z.infer<typeof QuestionDetailDto>;
 

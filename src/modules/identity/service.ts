@@ -7,6 +7,7 @@ import { logger } from '../../config/logger';
 import { redis } from '../../config/redis';
 import type { Ctx } from '../../shared/ctx';
 import { enqueueEmail, maskEmail } from '../../shared/email';
+import { failureLimit } from '../../shared/failureLimit';
 import {
   AppError,
   conflict,
@@ -31,6 +32,15 @@ import type {
 } from './schemas';
 
 const BCRYPT_ROUNDS = 12;
+
+/** Failed logins per email: after LOGIN_MAX_FAILURES within the window, login is locked until it ends. */
+export const LOGIN_MAX_FAILURES = 5;
+export const LOGIN_LOCK_WINDOW_SEC = 15 * 60;
+const loginFailures = failureLimit({
+  name: 'auth.login.email',
+  max: LOGIN_MAX_FAILURES,
+  windowSec: LOGIN_LOCK_WINDOW_SEC,
+});
 // Compared against when the email doesn't exist, so login takes the same time either way.
 const DUMMY_HASH = bcrypt.hashSync('prepjini-dummy-password', BCRYPT_ROUNDS);
 
@@ -150,11 +160,20 @@ export const signup = async (input: SignupBody, ip?: string) => {
 
 /** Check email + password; returns the user and a token. Same error for unknown email and wrong password. */
 export const login = async (input: LoginBody) => {
+  // Per-email lock (5 failed logins → 15 min). Checked first, so a locked account gets 429 even
+  // with the right password. The per-IP limit (100/min) is the rateLimit middleware on the route.
+  await loginFailures.assertAllowed(input.email);
+
   const user = await repo.findUserByEmailGlobal(input.email);
   const ok = await bcrypt.compare(input.password, user?.passwordHash ?? DUMMY_HASH);
-  if (!user || !user.passwordHash || !ok) throw unauthenticated('Invalid email or password');
+  if (!user || !user.passwordHash || !ok) {
+    // unknown emails count too, so the lock never reveals whether an account exists
+    await loginFailures.recordFailure(input.email);
+    throw unauthenticated('Invalid email or password');
+  }
   if (user.status !== 'active') throw forbidden('This account is not active. Please contact support.');
 
+  await loginFailures.reset(input.email);
   user.lastLoginAt = new Date();
   await user.save({ fields: ['lastLoginAt'] });
   return { user: toUserDto(user), token: issueToken(user) };
