@@ -40,7 +40,8 @@ src/ai/
   fake.ts                  FakeGenerator (fixtures; deterministic; can simulate wrong keys, dupes, 429s)
   index.ts                 getGenerator() by AI_PROVIDER = gemini | fake | ollama
   schemas.ts               Appendix B as JSON Schema (responseSchema) + matching zod schemas
-  prompts/generate.v1.md, verify.v1.md, language.{en,hi,sa}.md
+  prompts.ts               Appendix A v1 (TypeScript, not .md, so `npm run build` ships it; new wording = new version)
+  base.ts retry.ts errors.ts embedding.ts   shared retry/parse/metering logic, fake embedder, cosine
   ollama.ts                OllamaGenerator (dev-only local provider, see §4 S0–S1 item 4b)
   pricing.ts               cost from MODEL_PRICING config
 src/modules/generation/
