@@ -246,7 +246,18 @@ The spec .docx is not edited; these decisions override it (see also BE-plan §9)
 - **`normalize` keeps the case of maths** (BE S1 decision 4); it affects hashing, distinct-option and banned-phrase checks.
 - **`ollama` provider** added for local development only; spec §19 lists `gemini | fake`.
 - **Local DB:** PostgreSQL 18 on the AI dev's machine; code must stay PG17-compatible (team standard).
-- **Question-table queries for AI** (`setEmbedding`, `findNearDuplicates`, `findSimilar`, `listByJob`) live in the question bank module per the house rule, written by the AI dev in a shared PR.
-## 11. Open questions for the product owner
+- **Question-table queries for AI** (`setEmbedding`, `findNearDuplicates`, `findSimilar`, `listByJob`, `getForVerification`, `listUnverified`) live in the question bank module per the house rule, written by the AI dev in a shared PR.
+- **`AI_VERIFY_INLINE`** (env, default false): verify authored questions inside the request instead of the queue. Used by the integration tests and for local dev without a worker.
+- **LaTeX escape repair:** before parsing a model response, `\frac`, `\theta`, `\times` … written with ONE backslash inside JSON (which JSON reads as `\f`, `\t` …) are repaired. Found with the Ollama smoke test; any provider can do it.
+- **Option labels stripped:** "(A) …", "B) …" prefixes from the model are removed from options and rationales (the FE shows its own letters).
+- **Near-duplicate of an authored question** is a warning (`verification.nearDuplicates`), not a block, as spec says "near-dup warning".
+
+## 11. Implementation status (2026-12-02, branch `ai/s1-foundation`)
+- **Done and tested** (fake provider; real Postgres 18 + pgvector + Redis): everything in §4 S0–S1 and S2, the Ollama provider (smoke test passed with gemma3:4b + qwen3:4b), and the scripts `ai:eval`, `ai:eval:summary`, `ai:wrong-key`, `ai:backfill`, `ai:smoke:ollama`.
+- **Needs a Gemini key:** first real calls; US-2.2 (≥ 95% Devanagari pass on 200 hi/sa items, use `ai:eval`); US-2.4 (`ai:wrong-key` on the academic team's 50-question set); the ≥ 95% launch target (`ai:eval` + content-admin scoring + `ai:eval:summary`). Set MODEL_PRICING from Google's current price list first.
+- **Needs BE review:** the shared files listed in the commits (question bank, identity, config, worker registry, routes, vitest config).
+- **Later sprints:** seeding console and Gemini batch prediction (US-2.5, S6); FE screens (generate, progress, review workspace).
+
+## 12. Open questions for the product owner
 - Should `out_of_syllabus` and `language_error` from the verifier block `auto_verified`? The spec says no, and the plan follows it for now. This matters most for Hindi/Sanskrit quality (spec §20.1).
 - Who are the named Hindi and Sanskrit reviewers (spec §20.2)? They are needed to confirm the Sanskrit banned-phrase list and the US-2.4 test set.

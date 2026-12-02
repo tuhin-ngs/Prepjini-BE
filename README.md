@@ -32,6 +32,20 @@ You need PostgreSQL 17 with pgvector, and Redis 7 (Docker). The full first-time 
 - Swagger UI: http://localhost:4000/api/v1/docs (not in production)
 - Health: http://localhost:4000/api/v1/health
 
+### AI (AI-plan.md)
+
+`AI_PROVIDER` in `.env`: `fake` (fixtures, default, tests), `ollama` (local models, dev only) or `gemini` (real, paid).
+Run `npm run worker` too: AI generation jobs and the verification of authored questions run there.
+Without a worker, set `AI_VERIFY_INLINE=true` so authored questions are verified inside the request.
+
+| Command                   | What it does                                                                                                                      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run ai:smoke:ollama` | Checks the Ollama provider end to end with your local models (skips if Ollama is not running). Not in CI                          |
+| `npm run ai:eval`         | Generates a sample per subtopic × language with the current provider, nothing saved; writes a CSV to score                        |
+| `npm run ai:eval:summary` | `-- --in=<scored csv>`: launch target, ≥ 95% correct keys among auto_verified (exit 1 if missed)                                  |
+| `npm run ai:wrong-key`    | `-- --in=<csv>`: US-2.4, verifier must flag ≥ 8 of 10 deliberately wrong keys. Template: `scripts/ai-eval/wrong-key-template.csv` |
+| `npm run ai:backfill`     | Verifies questions saved while verification was a stub, or stuck in `generated` (`--dry` to count only)                           |
+
 ## First-time setup (Windows)
 
 1. **pgvector for PostgreSQL 17.** S0 boots without it (you'll see a warning), but the AI work in S2 needs it. The official Windows route is to build it with Visual Studio Build Tools ("Desktop development with C++"). Open **"x64 Native Tools Command Prompt for VS" as Administrator** and run:
