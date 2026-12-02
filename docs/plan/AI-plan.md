@@ -20,15 +20,17 @@ saved for human review, with every call metered and budgets enforced.
 ## 2. What you own
 - `src/ai/`: provider adapter, Gemini + Fake implementations, prompts, JSON schemas
 - `src/modules/generation/`: planner, budgets/quotas, jobs API, SSE, worker processors, static checks, dedupe, verification, usage ledger, admin AI usage + settings
-- Tables `generation_jobs`, `ai_usage_ledger`, `app_settings` (Sequelize models in `src/modules/generation/models/`, registered in `src/db/index.ts`) and the `embedding` column on the Question model; indexes, CHECKs and the HNSW index go in `src/db/bootstrap.sql` (see AI-dev-start-here.md §3).
+- Schema for `generation_jobs`, `ai_usage_ledger`, `app_settings` and `questions.embedding` + `q_embedding_hnsw`. The repo has **no migrations**: it uses Sequelize models + `sync({alter})` + an idempotent `src/db/bootstrap.sql` (see §4 S0–S1 item 1 and AI-dev-start-here.md §3).
+- The BE wrote first versions in S1 that you now own: `generation/staticChecks.ts` (working) and `generation/service.ts` (stubs). **Keep their exported signatures**, because the question bank calls them.
 - AI evaluation scripts (`scripts/ai-eval/*`)
 
 You use (do not modify without the BE dev's review): `src/content/*`, `src/shared/*`,
-`questionbank/service.ts`, `taxonomy/service.ts`, `config/*`.
+`questionbank/service.ts`, `taxonomy/service.ts`, `config/*`, `src/db/index.ts`, `src/db/bootstrap.sql`
+(BE part), `questionbank/models/question.model.ts`, `src/workers/registry.ts`.
 
 ## 3. Folder structure
 src/ai/
-  types.ts                 GenerationSpec, GeneratedQuestion, VerificationResult, UsageInfo, QuestionGenerator (spec §6.3, verbatim)
+  types.ts                 GenerationSpec, GeneratedQuestion, VerificationResult, UsageInfo, QuestionGenerator (spec §6.3, with `grades: number[]` instead of `grade`, see §4 S0–S1 item 2)
   gemini.ts                GeminiGenerator
   fake.ts                  FakeGenerator (fixtures; deterministic; can simulate wrong keys, dupes, 429s)
   index.ts                 getGenerator() by AI_PROVIDER = gemini | fake
@@ -36,14 +38,16 @@ src/ai/
   prompts/generate.v1.md, verify.v1.md, language.{en,hi,sa}.md
   pricing.ts               cost from MODEL_PRICING config
 src/modules/generation/
-  routes.ts controller.ts service.ts repo.ts schemas.ts
+  routes.ts controller.ts repo.ts schemas.ts
+  service.ts               EXISTS (BE stubs): enqueueVerification, invalidatePoolCache, staticChecks re-export; add planGeneration, getSettings
+  models/                  GenerationJob, AiUsageLedger, AppSetting (Sequelize)
   planner.ts               planGeneration (spec §6.4)
   budget.ts                daily cap, per-teacher quota, concurrency, rate limit
-  staticChecks.ts          spec §6.6 static rules (also used by BE for authored questions)
-  dedupe.ts                hash + embedding near-duplicate
+  staticChecks.ts          EXISTS (BE first version): spec §6.6 per-item rules; you add batchChecks + Sanskrit + settings-driven banned list
+  mapper.ts                toBankItem(): GeneratedQuestion → questionbank GeneratedItem / CheckItem
+  dedupe.ts                hash pre-check + embedding near-duplicate + embedding write
   verify.ts                independent solve + status decision
-  processors/generate.ts, verify.ts     BullMQ processors registered in src/workers/registry.ts
-  models/                  generationJob, aiUsageLedger, appSetting (Sequelize models)
+  processors/generate.ts, verify.ts     BullMQ processors, registered with one line each in src/workers/registry.ts
   settings.ts              app_settings read (cached ≤ 60 s) / write
   *.test.ts
 scripts/ai-eval/
@@ -51,49 +55,102 @@ scripts/ai-eval/
 ## 4. Work items
 
 ### S0–S1 (in parallel with BE foundation)
-1. **Tables (models + bootstrap.sql):** `generation_jobs` (with `one_active_job_per_bucket` partial unique index), `ai_usage_ledger` (+ `ai_usage_day` index), `app_settings (key text pk, value jsonb, updated_by, updated_at)`, plus the `embedding vector(768)` attribute on the Question model + HNSW cosine index in bootstrap.sql. EMBEDDING_DIM comes from config; changing it requires re-embedding. pgvector must be installed (README "First-time setup").
-   - **Already done by the BE (S1):** a first `staticChecks()` (item 5), stub `enqueueVerification()` / `invalidatePoolCache()`, and every `questionbank` / `taxonomy` function you call below. Replace stub bodies; keep their signatures.
-2. **Adapter:** implement `QuestionGenerator` from spec §6.3 exactly.
+1. **Schema (repo pattern: models + bootstrap.sql, no migrations):** `generation_jobs` (with `one_active_job_per_bucket` partial unique index), `ai_usage_ledger` (+ `ai_usage_day` index), `app_settings (key text pk, value jsonb, updated_by, updated_at)`, plus the `questions.embedding vector(768)` column + HNSW cosine index. EMBEDDING_DIM comes from config; changing it requires re-embedding.
+   - **How the schema is applied:** the API runs `sequelize.sync({alter:true})`, then `src/db/bootstrap.sql` (`src/db/index.ts`). In production (`DB_SYNC=false`) bootstrap.sql is run by hand.
+   - **Tables:** `GenerationJob`, `AiUsageLedger` and `AppSetting` are Sequelize models in `src/modules/generation/models/`. Add one import each to the `models` list in `src/db/index.ts` (BE review).
+   - **What goes in bootstrap.sql:** CHECKs (via `pj_add_check`), `one_active_job_per_bucket`, `ai_usage_day` and `q_embedding_hnsw`, in a new **"AI" section**. Every statement must be idempotent; changing a CHECK list means a new constraint name (`_v2`).
+   - **Value lists:** add job statuses and ledger purposes to `src/shared/enums.ts`. An existing unit test checks that bootstrap.sql CHECK lists match enums.ts.
+   - **Embedding column (important):** declare `embedding: { type: 'VECTOR(768)' }` on the Question model in `questionbank/models/question.model.ts`, as that file's comment asks. A column added only by SQL is **dropped by `sync({alter})` on every boot**, losing all vectors.
+   - **pgvector:** move `vector` from `OPTIONAL_EXTENSIONS` to `REQUIRED_EXTENSIONS` in `src/db/index.ts` when S2 starts. pgvector must be installed locally (README "First-time setup").
+   - **Ids:** every uuid `id` column gets the `pj_uuidv7()` default automatically, including AI tables. When the planner needs a job id before the insert, use `src/shared/ids.ts`.
+   - Additions to the spec §5.4 `generation_jobs` DDL (see §10):
+     - status CHECK adds `paused`: `('queued','running','paused','completed','partially_completed','failed','cancelled')`
+     - `one_active_job_per_bucket` covers `WHERE status IN ('queued','running','paused')`
+     - new columns `prompt_version text NOT NULL`, `rejection_counts jsonb NOT NULL DEFAULT '{}'` (reason → count), `cost_usd_micros bigint NOT NULL DEFAULT 0`, `resume_at timestamptz`
+   - `ai_usage_ledger` exactly as spec §5.4 (`provider`, `purpose` generate | verify | embed, `user_id`, `job_id`).
+2. **Adapter:** implement `QuestionGenerator` from spec §6.3, with one deviation: `GenerationSpec.grade: number` becomes `grades: number[]`, and `verify(q)` takes `{ stem, options, language, grades: number[] }` (taxonomy grades change, BE-plan §9). Everything else is verbatim.
+   - One `GoogleGenAI` client; the model is chosen per call. Dev/staging use `GEMINI_API_KEY` (Developer API, paid tier). Production switches to Vertex AI by config only (`vertexai: true`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`), with no code change.
    - `generate()`: model `GEMINI_GEN_MODEL`, `responseMimeType: application/json`, `responseSchema` B.1, temperature 0.7, max 10 per call.
    - `verify()`: model `GEMINI_VERIFY_MODEL` (Pro/reasoning tier), schema B.2, temperature 0. It receives **stem + options + language + grades only, never the key or explanation**. `grades` is the subtopic's list (e.g. `[9, 10]`), replacing the spec's single `grade` (see BE-plan "Deviations from spec").
-   - `embed()`: `GEMINI_EMBED_MODEL`, `outputDimensionality = EMBEDDING_DIM` (768), batch. Must handle Hindi/Sanskrit.
+   - `embed()`: `GEMINI_EMBED_MODEL`, `outputDimensionality = EMBEDDING_DIM` (768), task type `SEMANTIC_SIMILARITY`, batch. Must handle Hindi/Sanskrit. The embedded text is the normalised stem + the 4 normalised options joined by newlines (`src/content/normalize`), so the same text gives the same vector everywhere.
    - 60 s timeout. 3 retries with exponential backoff + jitter on 429/5xx, no retry on 400. A blocked response (safety) marks the item failed with a logged reason. Raw provider errors are never surfaced to users.
-   - Model ids and prices come from config only. Return `UsageInfo` from response usage metadata.
-3. **Prompts:** Appendix A as versioned files. The system instruction is A.1, with A.2 language instructions (hi/sa compose natively in Devanagari; never translate). The user message is A.3, with syllabus text inside a clearly delimited DATA block and length-limited (prompt-injection hygiene, spec §15.2). Where Appendix A says "grade", pass the subtopic's grades list (e.g. "Grades: 9, 10"), and A.1 rule 8 reads "stay within the subtopic and these grade levels". Store `promptVersion` on the job and in `verification`.
-4. **FakeGenerator:** fixtures per language/difficulty, configurable to return duplicates, wrong keys, long-correct-option bias and transient errors, for tests and FE dev.
-5. **Static checks** (`staticChecks.ts`, pure functions, one unit test per rule). The BE wrote a first version with all single-item rules below (tests in `tests/unit/questionbank.test.ts`); you add configurable banned phrases from `app_settings` and the batch rule:
+   - **Schema retry (US-2.2):** if a response is not valid JSON or fails the zod schema as a whole, call again, up to 3 attempts in total. This is separate from the HTTP retries above. Per-item failures inside a valid response are not retried; static checks discard those items.
+   - Model ids and prices come from config only. Return `UsageInfo` from response usage metadata: `inputTokens = promptTokenCount`, `outputTokens = candidatesTokenCount + thoughtsTokenCount`. Reasoning models bill thinking tokens as output, so leaving them out under-counts cost and breaks the budget. `GEMINI_VERIFY_THINKING_BUDGET` (config, optional) caps thinking tokens.
+   - **Every adapter call writes one `ai_usage_ledger` row**: provider, model, purpose (generate | verify | embed), tenant, user, job, tokens, `cost_usd_micros`, latency, success. This includes failed calls and each retry attempt. The writer lives in the adapter wrapper, so no caller can skip it.
+3. **Prompts:** Appendix A as versioned files. The system instruction is A.1, with A.2 language instructions (hi/sa compose natively in Devanagari; never translate). The user message is A.3, with syllabus text inside a clearly delimited DATA block and length-limited (prompt-injection hygiene, spec §15.2). Where Appendix A says "grade", pass the subtopic's grades list (e.g. "Grades: 9, 10"). This changes 4 places: A.1 rule 8 ("stay within the subtopic and these grade levels"), A.2 en/hi/sa ("suitable for grades {grades}", "for grades {grades}"), A.3 ("Grades: {grades}") and A.4 ("Solve … for a student in grades {grades}"). Avoid stems also go inside the DATA block, because teacher-authored stems are untrusted text. Store `promptVersion` on the job and in `verification`.
+4. **FakeGenerator:** fixtures per language/difficulty (taking `grades: number[]`), configurable to return duplicates, wrong keys, long-correct-option bias, transient errors, invalid JSON (to test the schema retry) and usage with thinking tokens, for tests and FE dev.
+5. **Static checks** (`staticChecks.ts`, pure functions, one unit test per rule). **The BE's S1 version already implements** 4 options + exactly 1 correct, lengths, KaTeX (incl. rationales), distinct options, script ratio, and English + Hindi banned phrases (options only), with tests in `tests/unit/questionbank.test.ts`. Its signature `staticChecks(item: CheckItem, bannedPhrases = DEFAULT_BANNED_PHRASES): CheckResult` stays unchanged. Your work:
+   - Add the Sanskrit phrases to `DEFAULT_BANNED_PHRASES`. At runtime, pass the list from `app_settings` as the second argument.
+   - Add a new `batchChecks(items)` for the longest-option rule below.
+   - Put the B.1 shape check (bloomLevel enum, exactly 4 `distractorRationales`, tags ≤ 5) in the zod schema in `src/ai/schemas.ts`. It runs before `staticChecks`.
+   - Add `mapper.ts` `toBankItem(q, bucket, model)`. It maps Gemini's `{options[], correctIndex, distractorRationales[]}` to the bank's `{options: [{content, isCorrect, rationale}]}`, which is used by both `staticChecks` and `insertGeneratedBatch`.
+   - Note BE S1 deviation 4: `normalize()` lowercases text but **keeps the case of maths**, so `$A$` ≠ `$a$` for the distinct, banned-phrase and hash checks.
+   Rules (spec §6.6):
    - Zod schema valid; exactly 4 options; one correctIndex.
    - Options distinct after normalise (`src/content/normalize`).
-   - Banned phrases (configurable; English + Hindi equivalents such as "उपरोक्त सभी", "इनमें से कोई नहीं", "दोनों A और B").
+   - Banned phrases (configurable; English + Hindi equivalents such as "उपरोक्त सभी", "इनमें से कोई नहीं", "दोनों A और B"; plus Sanskrit equivalents such as "सर्वे उपर्युक्ताः", "एतेषु कोऽपि न", "उभौ A B च", with the final list to be confirmed by the Sanskrit reviewer). Match after NFC normalisation.
    - Lengths: stem 10–800, option ≤ 300, explanation 20–1500.
    - KaTeX renders for stem, options and explanation (`src/content/validateKatex`).
    - Script: hi/sa need ≥ 60% Devanagari letters (maths excluded); en needs Latin.
-   - Batch rule: if > 60% of correct answers are the longest option, reshuffle canonical positions (auto-fix).
+   - Batch rule: if > 60% of correct answers are the longest option, reshuffle canonical positions (auto-fix). The reshuffle moves `options`, `distractorRationales` and `correctIndex` together as one permutation, and a unit test asserts that the key and rationales still match after the shuffle.
 
 ### S2: Pipeline (US-2.1, 2.2, 2.3, 2.4, 2.6)
 1. **Planner** (`POST /generation/plan` dry run, `POST /generation/jobs` real): implement spec §6.4 verbatim.
-   - available = `questionbank.countPublished(bucket)` via Redis `pool:{subtopic}:{lang}:{diff}` (TTL 60 s)
+   - available = `questionbank.countPublished(bucket, ctx.tenantId)`. This counts the **shared bank + the requesting school's private questions**, so the count differs per tenant.
+     - Cache it in Redis under `pool:{tenantId|shared}:{subtopic}:{lang}:{diff}` (TTL 60 s), and add each key to a Redis set `poolkeys:{subtopic}:{lang}:{diff}`.
+     - `invalidatePoolCache(bucket)` (fixed signature, no tenant) deletes every key in that set.
+     - AI questions are written to the shared bank, so "one active job per bucket" stays **global**, not per tenant.
+     - The ledger `tenant_id` is the requester's tenant.
    - needed = count × POOL_MULTIPLIER for random_per_student, otherwise count
    - if available ≥ needed → `use_bank` (**no AI call, no job**)
    - shortfall = roundUp(needed − available, MIN_BATCH); target = min(shortfall, MAX_JOB_SIZE) (seed jobs up to 200)
-   - if an active job exists → `attach`
-   - checkBudget → `BUDGET_EXCEEDED` (402/429)
-   - Redis `SET genlock:{bucket} NX PX 600000`, then insert the job (the partial unique index is the final guard), then BullMQ `add('generate', {jobId}, {jobId})`
+   - if an active job exists (queued, running or paused) → `attach`
+   - checkBudget, using the existing BE error codes (no new codes needed):
+     - platform daily cap reached → 402 `BUDGET_EXCEEDED`
+     - teacher quota or concurrency limit → 429 `RATE_LIMITED` with `details.reason = 'teacher_quota' | 'concurrency'`
+     - request rate limit → 429 `RATE_LIMITED` with `details.reason = 'rate_limit'`
+     - The FE shows a different message per code/reason.
+   - Generate the new job id (uuid v7) first, then Redis `SET genlock:{bucket} {jobId} NX PX 600000`.
+     - **Lock not acquired** → `attach` to `GET genlock:{bucket}`. If that key has already expired, re-read the active job from the DB.
+     - **Lock acquired** → insert the job with that id. If the partial unique index rejects the insert, catch the error and `attach` to the existing job. Then BullMQ `add('generate', {jobId}, {jobId})`.
    - Response shape per spec §13.3.
-2. **Budgets** (spec §6.8): platform daily cap (checked before start and between batches; job pauses at 100% and resumes next day), per-teacher daily question quota 200 (per-user override), 3 concurrent jobs per teacher, 10 req/min/user rate limit on generation endpoints, and an email alert to super admins at 80%.
+2. **Budgets** (spec §6.8): platform daily cap, per-teacher daily question quota 200 (per-user override), 3 concurrent jobs per teacher, 10 req/min/user rate limit on generation endpoints, and an email alert to super admins at 80%.
+   - The cap is checked before the job starts and between batches. Today's spend = sum of `ai_usage_ledger.cost_usd_micros` since 00:00 IST.
+   - **Pause/resume** (resolves the spec's conflict between §6.5 "partially_completed on budget" and §6.8 "pause and resume next day"):
+     - At 100% the job is set to `paused` with `resume_at` = next 00:00 IST and re-added to BullMQ with `delay` until then. It keeps the bucket lock slot, so others attach to it.
+     - On resume it continues from the committed counters.
+     - `partially_completed` is used only for saturation, or for a paused job that the owner or an admin cancels.
+   - The 80% alert is sent once per day (Redis flag `ai:alert80:{date}`) through the existing **`email` queue/processor** (`src/workers/email.processor`). Slack is optional, via a webhook URL in config.
 3. **Generate processor** (spec §6.5):
-   1. Mark running; load `taxonomy.getSubtopicContext()` (includes `grades: number[]`); load avoid stems via `questionbank.listStemsForAvoid(bucket, 30)`.
-   2. Loop in batches of 10 until `accepted ≥ target`, OR 3 consecutive batches add < 3 new (saturation), OR budget hit.
-   3. Per batch: `generate()` → ledger row (tokens, cost_usd_micros, latency, success) → zod validate → static checks → contentHash → drop exact dups → single `embed()` call → drop near-dups (cosine ≥ DEDUPE_SIMILARITY 0.92 vs live questions in same subtopic + language, using pgvector) → `verify()` each survivor (concurrency 5) → status `auto_verified` if verifier choice == key AND confidence ≥ VERIFY_MIN_CONFIDENCE (0.7) AND no blocking issue (multiple_correct, ambiguous, factually_wrong, no_correct_option); otherwise `needs_review`.
+   1. Mark running; load `taxonomy.getSubtopicContext()` (includes `grades: number[]` and `pathLabel`, which becomes the A.3 "Path" line); load avoid stems via `questionbank.listStemsForAvoid(bucket, 30)`.
+   2. Loop in batches of 10 until `accepted ≥ target`, OR 3 consecutive batches add < 3 new (saturation), OR budget hit (→ `paused`, see item 2). Before each batch, re-read the job status and stop if it is `cancelled`.
+   3. Per batch, in the order the bank's API requires:
+      1. `generate()` (the adapter writes the ledger row) → zod validate → `toBankItem()` → `staticChecks()` → `batchChecks()`.
+      2. `contentHash()` (`src/content/hash`) + `questionbank.findByHash()`. Drop exact dups now so we don't pay for embed/verify on them.
+      3. A single `embed()` call → drop near-dups: cosine ≥ DEDUPE_SIMILARITY 0.92 vs live questions in the same subtopic + language (all tenants, the same scope as the global `q_hash_live`), **and vs earlier items of the same batch/job**.
+      4. `verify()` each survivor (concurrency 5) → status `auto_verified` if verifier choice == key AND confidence ≥ VERIFY_MIN_CONFIDENCE (0.7) AND no blocking issue (multiple_correct, ambiguous, factually_wrong, no_correct_option); otherwise `needs_review`.
+      5. `questionbank.insertGeneratedBatch(ctx, jobId, items)`. It inserts as **`generated`**/`ai` in one transaction, with a savepoint per item, and itself skips exact dups in the bank and within the batch (a race with another job only skips that item). It returns `{inserted[{index,id}], skippedDuplicates[]}`.
+      6. For each inserted id: write the embedding (`UPDATE questions SET embedding = $1 WHERE id = $2` in `generation/repo.ts`), then `questionbank.setVerification(id, verificationJson, status)`. This is what moves `generated` → `auto_verified` / `needs_review`; it only changes the status while the question is still `generated`.
+      - **Near-dup query:** a bucket holds hundreds of rows, not millions. Use an exact cosine scan filtered by `subtopic_id, language, status NOT IN ('rejected','retired')` rather than relying on HNSW, which post-filters and can return too few rows. Use the HNSW index only for unfiltered or large searches, or set `hnsw.ef_search` higher.
+      - **Verify call fails** after retries (timeout, safety block, schema failure): do not discard the item, because it is already paid for. Insert it, then `setVerification(id, {…, issues: ['verification_failed']}, 'needs_review')`.
    4. Verification JSON is `{model, promptVersion, chosenIndex, keyIndex, match, confidence, issues[], checkedAt}`.
-   5. `questionbank.insertGeneratedBatch()` (one transaction per batch); update job counters (produced/accepted/flagged + rejection reasons); publish progress on Redis pub/sub `genjob:{id}`.
-   6. Finish with `completed` / `partially_completed` / `failed`, release the lock and invalidate the pool cache.
-   7. Idempotent and resumable: on retry, continue from committed counters.
-4. **Verify processor** (for teacher-authored and imported questions): embed → near-dup warning → verify → `questionbank.setVerification()`. Exposed as `generation.enqueueVerification(questionId)` for the BE. Today that function is a BE stub that sets `needs_review` directly; replace its body with "add a job to the verification queue".
-5. **Jobs API:** `GET /generation/jobs/:id`, SSE `GET /generation/jobs/:id/events` (subscribes to pub/sub, heartbeat every 15 s, closes on finish), `POST /generation/jobs/:id/cancel` (owner/admin).
-6. **Similar questions:** provide the vector query used by `questionbank.findSimilar()` (top-3 cosine, same subtopic + language). It currently returns `[]` (TODO in `questionbank/service.ts`).
+   5. After the batch is saved: update job counters (produced/accepted/flagged), `rejection_counts` (by reason: schema, banned_phrase, length, katex, script, exact_dup, near_dup) and `cost_usd_micros`; publish progress on Redis pub/sub `genjob:{id}`.
+   6. Finish with `completed` / `partially_completed` / `failed` (or `cancelled`), release the lock and invalidate the pool cache. Cancel (item 5) also releases the lock. The lock TTL is 10 min, so a long-running job refreshes it after each batch; the partial unique index stays the final guard.
+   7. Idempotent and resumable: on retry, continue from committed counters. First re-verify this job's questions that are still `generated` (`generation_job_id = job AND status = 'generated'`): a crash between insert and `setVerification` leaves them there.
+4. **Verify processor** (for teacher-authored and imported questions): embed → near-dup warning → verify → `questionbank.setVerification()`.
+   - **Replace the BE stub** `generation.enqueueVerification(questionId): Promise<void>`. The stub currently sets every authored question to `needs_review` with `verification = {skipped: true}`. The real version only enqueues a BullMQ job. It must still **never throw**, because a failed enqueue must not fail the teacher's save.
+   - **Backfill:** questions saved during S1/S2 carry `verification.skipped`. Add a one-off script `scripts/ai-eval/backfill-verification.ts` that embeds and verifies them. `setVerification` won't change their status, because they are no longer `generated`; only the verification JSON + embedding are filled in, and content admins decide.
+5. **Jobs API:** `GET /generation/jobs/:id`, SSE `GET /generation/jobs/:id/events` (subscribes to pub/sub, heartbeat every 15 s, closes on finish), `POST /generation/jobs/:id/cancel` (owner/admin; works on queued, running and paused jobs and sets `cancelled`. The worker stops before its next batch, and already-inserted questions are kept).
+6. **Similar questions:** `questionbank.findSimilar(questionId, k = 3): Promise<QuestionSummaryDto[]>` is a BE stub that returns `[]` (TODO for the AI dev). Write the vector query in `generation/repo.ts` (top-k cosine, same subtopic + language, live, excluding the question itself); the BE dev wires it into `findSimilar` (BE file, shared PR).
 7. **Admin:** `GET /admin/ai-usage` (spend by day/model/purpose/user; acceptance rate; verification mismatch rate) and `GET/PUT /admin/settings` (budget, quota, concurrency, POOL_MULTIPLIER, MIN_BATCH, MAX_JOB_SIZE, SEED_TARGET, DEDUPE_SIMILARITY, VERIFY_MIN_CONFIDENCE, banned phrases). Changes are effective within 60 s and audited via the BE `audit.record`.
-8. **Exported service** (`generation/service.ts`): `staticChecks()`, `enqueueVerification()`, `invalidatePoolCache()`, `planGeneration()`.
+8. **Exported service** (`generation/service.ts`, already exists with BE stubs; keep the signatures):
+   - `staticChecks(item, bannedPhrases?)`: exists.
+   - `enqueueVerification(questionId)`: stub, replace (item 4).
+   - `invalidatePoolCache(bucket: {subtopicId, language, difficulty})`: stub (log only), replace with the Redis delete from item 1.
+   - `planGeneration()`: new.
+   - `getSettings()`: new. Returns the effective settings (app_settings over env). The BE's `GET /buckets/:subtopicId/health` returns `target: null` until this exists; the BE then fills `target` with `SEED_TARGET`.
+9. **Worker registration:** add the queue names (`generation`, `verification`) to `QUEUE_NAMES` in `src/config/queue.config.ts` and one line each to `processors` in `src/workers/registry.ts`. Seed jobs (S6) will use BullMQ priority on the same queue.
+10. **Env:** the AI variables are already in `.env.example` and `src/config/env.ts` (AI_PROVIDER, GEMINI_*, EMBEDDING_DIM, MODEL_PRICING, budgets, POOL_MULTIPLIER … VERIFY_MIN_CONFIDENCE). Add only `GEMINI_VERIFY_THINKING_BUDGET` (optional) and `AI_ALERT_SLACK_WEBHOOK` (optional).
 
 ## 5. Endpoints you own
 POST /generation/plan, POST /generation/jobs, GET /generation/jobs/:id,
@@ -108,19 +165,25 @@ All use the BE middlewares: auth, requirePermission('ai.generate' | 'admin.setti
 - Log tokens/cost/latency, not prompt/response bodies (except in a dev-only debug flag).
 
 ## 7. Testing
-- Unit: every static check (incl. Hindi phrases, Devanagari ratio), planner gap maths (all branches), cost calculation, verification status decision, retry/backoff policy.
+- Unit: every static check (incl. Hindi and Sanskrit phrases, Devanagari ratio), reshuffle keeps key + rationales aligned, planner gap maths (all branches incl. lock-not-acquired and unique-index conflict), cost calculation incl. thinking tokens, verification status decision incl. `verification_failed`, retry/backoff policy, schema retry (invalid JSON → retried, max 3 attempts, one ledger row each), prompt rendering with a grades list.
 - Integration (FakeGenerator, real Postgres + Redis):
   - bank sufficient → `use_bank`, zero ledger rows
   - **20 parallel plan requests for one bucket → exactly 1 job**
   - second user attaches to the running job
   - quota/budget exceeded → no job created
-  - exact and near duplicates dropped
+  - exact and near duplicates dropped, including duplicates within one batch
   - verifier never receives key or explanation (assert on adapter call args)
-  - crash mid-job → resume without duplicate inserts
+  - crash mid-job (incl. between insert and `setVerification`) → resume re-verifies `generated` items, no duplicate inserts
+  - server restart (`sync({alter})` + bootstrap.sql) keeps `questions.embedding` values and the AI indexes
+  - pool count differs per tenant (private questions counted), and `invalidatePoolCache(bucket)` clears every tenant's key
+  - authored question → `enqueueVerification` → `auto_verified` or `needs_review` with real verification JSON (replaces the S1 stub behaviour)
+  - budget hit mid-job → `paused`, a new request attaches, and the job resumes at `resume_at` from its counters
+  - cancel (queued, running, paused) → `cancelled`, lock released, a new request creates a new job
+  - every generate/verify/embed call has a ledger row with the right purpose; `/admin/ai-usage` totals match the ledger
 - Spec acceptance tests:
-  - US-2.4: on a seeded set of 50 questions with 10 wrong keys, ≥ 8 are flagged (run against real Gemini in staging)
+  - US-2.4: on a seeded set of 50 questions with 10 wrong keys, ≥ 8 are flagged (run against real Gemini in staging). **Dependency:** the academic team prepares this 50-question set (mixed subjects, en/hi/sa) before the end of S2.
   - US-2.2: in a 200-question run, ≥ 95% of accepted hi/sa items pass the script check
-- AI eval script (`scripts/ai-eval`): generate a sample across subjects × languages, export CSV for content admins to score correctness/clarity/syllabus fit. The target before launch is ≥ 95% correct keys among auto_verified items. Re-run on every model or prompt change.
+- AI eval script (`scripts/ai-eval`): generate a sample across subjects × languages × grades, export CSV (with a `grades` column) for content admins to score correctness/clarity/syllabus fit. The target before launch is ≥ 95% correct keys among auto_verified items. Re-run on every model or prompt change.
 
 ## 8. Cost notes
 Roughly 300–500 output tokens per question plus a similar amount for verification at the Pro price;
@@ -131,3 +194,22 @@ Google pricing and update MODEL_PRICING at launch.
 With AI_PROVIDER=gemini: request 10 medium English questions for "Angle of elevation" → watch SSE
 → check `generation_jobs`, `ai_usage_ledger`, `questions.verification`. Request again with
 count ≤ available → `use_bank` and the ledger is unchanged. Repeat with language=hi and check the Devanagari output.
+Then set AI_DAILY_BUDGET_USD very low → the job goes `paused` and the alert is sent; cancel it → `cancelled` and the lock is released.
+
+## 10. Deviations from spec and decisions
+The spec .docx is not edited; these decisions override it (see also BE-plan §9).
+- **Grades list:** `GenerationSpec.grade` / `verify({grade})` become `grades: number[]` (taxonomy change, BE-plan §9). Prompts A.1–A.4 use the list.
+- **`paused` job status** (+ `resume_at`): the spec's §5.4 status list has no paused state, but §6.8 requires pause/resume.
+- **Extra `generation_jobs` columns:** `prompt_version`, `rejection_counts`, `cost_usd_micros`, `resume_at` (spec Appendix A and US-2.3 need them; the §5.4 DDL lacks them).
+- **Thinking tokens are counted as output tokens** in `UsageInfo` and the ledger.
+- **Verification failure** → `needs_review` with `verification_failed` (the spec does not define this case).
+- **Error codes:** 402 `BUDGET_EXCEEDED` for the platform cap; 429 `RATE_LIMITED` + `details.reason` for teacher quota, concurrency and rate limit.
+- **Sanskrit banned phrases** added (the spec lists Hindi only).
+- **Status path through the bank API:** generated questions are inserted as `generated` and moved to `auto_verified` / `needs_review` by `setVerification` (spec §6.7 lifecycle, as implemented by the BE in S1).
+- **Per-tenant pool counts:** `countPublished` includes the school's private questions (BE S1 decision 6), so the pool cache key includes the tenant. Generation jobs stay global per bucket because AI questions go to the shared bank.
+- **No migrations:** the schema comes from Sequelize models + `bootstrap.sql` (BE S0 pattern), not spec §4's Drizzle migrations. The embedding column is declared on the Question model.
+- **`normalize` keeps the case of maths** (BE S1 decision 4); it affects hashing, distinct-option and banned-phrase checks.
+
+## 11. Open questions for the product owner
+- Should `out_of_syllabus` and `language_error` from the verifier block `auto_verified`? The spec says no, and the plan follows it for now. This matters most for Hindi/Sanskrit quality (spec §20.1).
+- Who are the named Hindi and Sanskrit reviewers (spec §20.2)? They are needed to confirm the Sanskrit banned-phrase list and the US-2.4 test set.
