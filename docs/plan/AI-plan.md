@@ -126,7 +126,7 @@ scripts/ai-eval/
    - available = `questionbank.countPublished(bucket, ctx.tenantId)`. This counts the **shared bank + the requesting school's private questions**, so the count differs per tenant.
      - Cache it with `getOrSetJson()` from `src/shared/cache.ts` under `pool:{tenantId|shared}:{subtopic}:{lang}:{diff}` (TTL 60 s; the `prepjini:` prefix is added by the Redis client), and add each key to a Redis set `poolkeys:{subtopic}:{lang}:{diff}`.
      - `invalidatePoolCache(bucket)` (fixed signature, no tenant) reads that set and passes every key to `invalidate(...keys)`.
-     - Note: AI-dev-start-here §4 says to delete only `pool:{subtopic}:{lang}:{diff}`. That is out of date because `countPublished` is per tenant; the BE dev should update that line.
+     - AI-dev-start-here §4 matches this (updated 2026-12-02).
      - AI questions are written to the shared bank, so "one active job per bucket" stays **global**, not per tenant.
      - The ledger `tenant_id` is the requester's tenant.
    - needed = count × POOL_MULTIPLIER for random_per_student, otherwise count
@@ -246,9 +246,6 @@ The spec .docx is not edited; these decisions override it (see also BE-plan §9)
 - **`ollama` provider** added for local development only; spec §19 lists `gemini | fake`.
 - **Local DB:** PostgreSQL 18 on the AI dev's machine; code must stay PG17-compatible (team standard).
 - **Question-table queries for AI** (`setEmbedding`, `findNearDuplicates`, `findSimilar`, `listByJob`) live in the question bank module per the house rule, written by the AI dev in a shared PR.
-
-**For the BE dev:** update AI-dev-start-here §4 (`invalidatePoolCache` must clear every tenant's pool key, not one key).
-
 ## 11. Open questions for the product owner
 - Should `out_of_syllabus` and `language_error` from the verifier block `auto_verified`? The spec says no, and the plan follows it for now. This matters most for Hindi/Sanskrit quality (spec §20.1).
 - Who are the named Hindi and Sanskrit reviewers (spec §20.2)? They are needed to confirm the Sanskrit banned-phrase list and the US-2.4 test set.

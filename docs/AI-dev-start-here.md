@@ -68,7 +68,7 @@ scripts/ai-eval/
 |---|---|---|
 | `staticChecks(item)` | Works (single-item rules) | Add configurable phrases and the batch rule; keep the signature |
 | `enqueueVerification(questionId)` | Sets `needs_review` straight away (no AI) | Add a job to your verification queue; the processor then calls `questionbank.setVerification` |
-| `invalidatePoolCache(bucket)` | Does nothing (a debug log line) | Delete the Redis `pool:{subtopic}:{lang}:{diff}` key |
+| `invalidatePoolCache(bucket)` | Does nothing (a debug log line) | Delete **every tenant's** pool key for the bucket (`pool:{tenantId\|shared}:{subtopic}:{lang}:{diff}`), because `countPublished(bucket, tenantId)` differs per school (AI-plan §4 S2 item 1) |
 | `questionbank.findSimilar(id, k)` | Returns `[]` (TODO) | The pgvector query (top-3 cosine, same subtopic and language) |
 
 The question bank already calls these at the right moments: after authoring or editing, and on publish, retire or restore.
