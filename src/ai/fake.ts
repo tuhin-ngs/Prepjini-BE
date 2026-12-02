@@ -29,10 +29,24 @@ export interface FakeOptions {
   seed?: number;
 }
 
-const STEMS: Record<Language, (a: number, b: number) => string> = {
-  en: (a, b) => `What is the value of $${a} + ${b}$?`,
-  hi: (a, b) => `$${a} + ${b}$ का मान क्या है?`,
-  sa: (a, b) => `$${a} + ${b}$ इत्यस्य मानं किम् अस्ति?`,
+// Several wordings per language so fake questions are not near-duplicates of each other.
+// Every stem contains "$a + b$": that is what the fake verifier solves.
+const STEMS: Record<Language, ((a: number, b: number) => string)[]> = {
+  en: [
+    (a, b) => `What is the value of $${a} + ${b}$?`,
+    (a, b) => `A shop sold ${a} pens in the morning and ${b} in the evening. Work out $${a} + ${b}$.`,
+    (a, b) => `Riya has ${a} marbles and wins ${b} more today. How many is that, i.e. $${a} + ${b}$?`,
+  ],
+  hi: [
+    (a, b) => `$${a} + ${b}$ का मान क्या है?`,
+    (a, b) => `एक दुकान ने सुबह ${a} और शाम को ${b} पेन बेचे। $${a} + ${b}$ ज्ञात कीजिए।`,
+    (a, b) => `रिया के पास ${a} कंचे हैं और उसे ${b} और मिलते हैं। कुल कितने हुए, अर्थात् $${a} + ${b}$?`,
+  ],
+  sa: [
+    (a, b) => `$${a} + ${b}$ इत्यस्य मानं किम् अस्ति?`,
+    (a, b) => `आपणे प्रातः ${a} सायं च ${b} लेखन्यः विक्रीताः। $${a} + ${b}$ गणयत।`,
+    (a, b) => `रमायाः समीपे ${a} गोलकानि सन्ति, सा ${b} अधिकानि प्राप्नोति। $${a} + ${b}$ कति?`,
+  ],
 };
 const EXPLAIN: Record<Language, (a: number, b: number) => string> = {
   en: (a, b) => `Add the two numbers step by step: $${a} + ${b} = ${a + b}$.`,
@@ -47,7 +61,7 @@ const WHY: Record<Language, { right: string; wrong: string }> = {
 
 export class FakeGenerator extends BaseGenerator {
   readonly provider = 'fake' as const;
-  private seq: number;
+  private seq: number | undefined;
   private calls = 0;
   private generateCalls = 0;
   private items = 0;
@@ -58,7 +72,19 @@ export class FakeGenerator extends BaseGenerator {
     retry: RetryOptions = { baseDelayMs: 0 },
   ) {
     super(observer, retry);
-    this.seq = opts.seed ?? 1;
+    this.seq = opts.seed;
+  }
+
+  /**
+   * Without an explicit seed, start from the bucket (subtopic + language + difficulty), so each
+   * bucket gets its own questions; the same bucket always gets the same sequence (deterministic).
+   */
+  private seedFor(spec: GenerationSpec) {
+    if (this.seq !== undefined) return;
+    let h = 7;
+    for (const ch of `${spec.subtopic}|${spec.language}|${spec.difficulty}`)
+      h = (h * 31 + ch.charCodeAt(0)) % 2147483646;
+    this.seq = h + 1;
   }
 
   modelFor(purpose: AiPurpose) {
@@ -71,7 +97,7 @@ export class FakeGenerator extends BaseGenerator {
   }
 
   private next() {
-    this.seq = (this.seq * 48271) % 2147483647;
+    this.seq = ((this.seq ?? 1) * 48271) % 2147483647;
     return this.seq;
   }
 
@@ -93,7 +119,7 @@ export class FakeGenerator extends BaseGenerator {
     const correctIndex = wrong ? (correctPos + 1) % 4 : correctPos;
     const why = WHY[spec.language];
     return {
-      stem: STEMS[spec.language](a, b),
+      stem: STEMS[spec.language][this.items % STEMS[spec.language].length]!(a, b),
       options,
       correctIndex,
       explanation: EXPLAIN[spec.language](a, b),
@@ -106,6 +132,7 @@ export class FakeGenerator extends BaseGenerator {
   protected async callGenerate(spec: GenerationSpec, system: string, user: string): Promise<RawResult> {
     this.maybeFail();
     this.generateCalls++;
+    this.seedFor(spec);
     const usage = {
       model: this.modelFor('generate'),
       inputTokens: estimateTokens(system, user),
