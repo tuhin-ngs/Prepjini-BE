@@ -74,7 +74,8 @@ const schema = z.object({
   API_DOCS_ENABLED: bool(true),
 
   // AI (owned by the AI developer; parsed here so the whole app shares one env loader)
-  AI_PROVIDER: z.enum(['gemini', 'fake']).default('fake'),
+  // ollama = dev-only local models (AI-plan §4 item 4b); refused in production below.
+  AI_PROVIDER: z.enum(['gemini', 'fake', 'ollama']).default('fake'),
   GEMINI_API_KEY: z.string().optional(),
   GOOGLE_CLOUD_PROJECT: z.string().optional(),
   GOOGLE_CLOUD_LOCATION: z.string().optional(),
@@ -90,6 +91,20 @@ const schema = z.object({
   SEED_TARGET: z.coerce.number().int().default(100),
   DEDUPE_SIMILARITY: z.coerce.number().default(0.92),
   VERIFY_MIN_CONFIDENCE: z.coerce.number().default(0.7),
+  /** Optional cap on the verifier's thinking tokens (thinking is billed as output). */
+  GEMINI_VERIFY_THINKING_BUDGET: z.preprocess(
+    (v) => (v === '' || v === undefined ? undefined : v),
+    z.coerce.number().int().min(0).optional(),
+  ),
+  /** Optional Slack incoming-webhook URL for the 80% AI budget alert (email is always sent). */
+  AI_ALERT_SLACK_WEBHOOK: z.preprocess((v) => (v === '' ? undefined : v), z.url().optional()),
+  // Ollama (dev only)
+  OLLAMA_URL: z.string().default('http://localhost:11434'),
+  OLLAMA_GEN_MODEL: z.string().default('gemma3:4b'),
+  OLLAMA_VERIFY_MODEL: z.string().default('qwen3:4b'),
+  /** Empty = fall back to the fake embedder (until `ollama pull embeddinggemma`). */
+  OLLAMA_EMBED_MODEL: z.string().default('embeddinggemma'),
+  OLLAMA_VERIFY_THINK: bool(false),
 
   // Later sprints
   ATTEMPT_SEED_SECRET: z.string().optional(),
@@ -102,6 +117,10 @@ if (!parsed.success) {
   // Logger depends on env, so use console here. Never print values, only which keys are wrong.
   console.error('Invalid environment configuration:');
   for (const issue of parsed.error.issues) console.error(`  - ${issue.path.join('.')}: ${issue.message}`);
+  process.exit(1);
+}
+if (parsed.data.NODE_ENV === 'production' && parsed.data.AI_PROVIDER === 'ollama') {
+  console.error('Invalid environment configuration:\n  - AI_PROVIDER: ollama is for local development only');
   process.exit(1);
 }
 
