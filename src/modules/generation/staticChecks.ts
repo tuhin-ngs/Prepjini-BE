@@ -38,6 +38,11 @@ export const MIN_LATIN = 0.5;
  * Compared after normalize(). At runtime the list from app_settings is passed as the 2nd
  * argument of staticChecks(). The Sanskrit entries await confirmation by the Sanskrit reviewer
  * (AI-plan §11).
+ *
+ * Why banned: such options stop making sense when the FE shuffles the option order per student
+ * ("above" may no longer be above), and they are a known weak MCQ pattern. An option fails if it
+ * CONTAINS one of these phrases. This list is also the default `bannedPhrases` setting
+ * (settings.ts), which admins can edit.
  */
 export const DEFAULT_BANNED_PHRASES = [
   'all of the above',
@@ -50,7 +55,8 @@ export const DEFAULT_BANNED_PHRASES = [
   'उपर्युक्त सभी',
   'दोनों a और b',
   'उपरोक्त में से कोई नहीं',
-  // Sanskrit
+  // Sanskrit (added by the AI dev; final list to be confirmed by the Sanskrit reviewer)
+  // "all of the above" (masculine and neuter forms), then "none of the above" / "none of these".
   'सर्वे उपर्युक्ताः',
   'सर्वाणि उपर्युक्तानि',
   'उपर्युक्तेषु कोऽपि न',
@@ -131,11 +137,25 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
 // ---------------------------------------------------------------------------------------------
 // Batch rule (spec §6.6): the correct answer must not systematically be the longest option.
 // ---------------------------------------------------------------------------------------------
+// Why: AI models tend to write the right answer as the longest, most careful option. Students
+// learn this pattern and can then guess the answer without knowing the topic. This rule looks at
+// a whole batch (not one question) and fixes the pattern automatically. Added by the AI dev
+// (AI-plan §4 S0–S1 item 5); processors/generate.ts calls batchChecks() after staticChecks().
 
-/** Share of a batch above which the correct option being the longest counts as "systematic". */
+/**
+ * Share of a batch above which the correct option being the longest counts as "systematic".
+ * 0.6 = 60%, the threshold given in the spec. If option lengths had nothing to do with the key,
+ * the key would be the strictly longest of 4 options at most about 25% of the time, so above 60%
+ * is clearly a pattern, not chance.
+ */
 export const LONGEST_CORRECT_MAX_SHARE = 0.6;
 
-/** true when the correct option is strictly longer than every other option. */
+/**
+ * true when the correct option is strictly longer than every other option.
+ * Length = number of characters after normalize(), counted with [...s] so each Unicode code point
+ * counts once (not each UTF-16 unit). A tie with another option → false.
+ * Returns false when no option is marked correct.
+ */
 export const correctIsLongest = (item: Pick<CheckItem, 'options'>) => {
   const correct = item.options.find((o) => o.isCorrect);
   if (!correct) return false;
@@ -143,7 +163,18 @@ export const correctIsLongest = (item: Pick<CheckItem, 'options'>) => {
   return item.options.every((o) => o === correct || len(o.content) < len(correct.content));
 };
 
-/** Fisher–Yates with an injectable random source (deterministic in tests). */
+/**
+ * Fisher–Yates with an injectable random source (deterministic in tests).
+ * Returns a shuffled COPY of `xs`; the input array is not changed.
+ *
+ * How Fisher–Yates works: walk from the last position down to the second. At position i, pick a
+ * random position j between 0 and i (inclusive) and swap the two. Every possible order comes out
+ * with the same probability (a fair shuffle), which simpler tricks such as
+ * `sort(() => Math.random() - 0.5)` do not guarantee.
+ *
+ * @param xs     Items to shuffle.
+ * @param random Function returning a number in [0, 1), like Math.random. Tests pass a seeded one.
+ */
 const shuffled = <T>(xs: readonly T[], random: () => number) => {
   const a = [...xs];
   for (let i = a.length - 1; i > 0; i--) {
@@ -158,15 +189,36 @@ const shuffled = <T>(xs: readonly T[], random: () => number) => {
  * reshuffle the canonical option positions of every item (auto-fix, not a rejection).
  * Each option moves together with its `isCorrect` flag and `rationale`, so key and rationales
  * stay aligned. Returns new item objects; the input is not mutated.
+ *
+ * @param items  The batch of bank-shaped items (any type with `options`; other fields are kept).
+ * @param random Random source for the shuffle (default Math.random; tests pass a fixed one).
+ * @returns
+ * - `items`: the items (reshuffled or not), in the same order as the input;
+ * - `reshuffled`: true if the options were shuffled;
+ * - `longestCorrectShare`: the measured share (0–1) BEFORE any shuffle, for logging.
+ *
+ * Steps:
+ * 1. Empty batch → nothing to do.
+ * 2. share = (items where the key is the longest option) / (all items).
+ * 3. share ≤ 60% → no pattern; return a copy unchanged.
+ * 4. share > 60% → shuffle the options of EVERY item (not only the offending ones), so the key's
+ *    position becomes random again. Because whole option objects are moved, `isCorrect` (the key)
+ *    and `rationale` travel with their `content`: the right answer stays right and each
+ *    rationale still explains its own option. Note: shuffling changes positions, not lengths, so
+ *    it removes the "key is always in the same place" signal; the FE also shuffles per student.
  */
 export const batchChecks = <T extends Pick<CheckItem, 'options'>>(
   items: readonly T[],
   random: () => number = Math.random,
 ): { items: T[]; reshuffled: boolean; longestCorrectShare: number } => {
+  // 1. empty batch
   if (items.length === 0) return { items: [], reshuffled: false, longestCorrectShare: 0 };
+  // 2. measure the pattern
   const share = items.filter(correctIsLongest).length / items.length;
+  // 3. not systematic → keep as is
   if (share <= LONGEST_CORRECT_MAX_SHARE)
     return { items: [...items], reshuffled: false, longestCorrectShare: share };
+  // 4. systematic → reshuffle every item's options (each option keeps its isCorrect + rationale)
   return {
     items: items.map((it) => ({ ...it, options: shuffled(it.options, random) })),
     reshuffled: true,

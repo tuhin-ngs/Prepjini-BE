@@ -20,34 +20,59 @@ import {
  * Spec §5.4 generation_jobs + AI-plan additions (`paused`, prompt_version, rejection_counts,
  * cost_usd_micros, resume_at). CHECKs and the `one_active_job_per_bucket` partial unique index
  * live in src/db/bootstrap.sql ("AI" section).
+ *
+ * One row = one request to the AI to add questions to one bucket (subtopic + language +
+ * difficulty). Created by service.ts planGeneration(), processed by processors/generate.ts.
+ * Only one job per bucket may be queued/running/paused at a time (the partial unique index);
+ * other requests for the same bucket "attach" to it. Read/write it through ../repo.ts.
  */
 export class GenerationJob extends Model<
   InferAttributes<GenerationJob>,
   InferCreationAttributes<GenerationJob>
 > {
+  /** Primary key (uuid). The same id is used as the BullMQ job id. */
   declare id: CreationOptional<string>;
+  /** Tenant (school) of the requester. */
   declare tenantId: string;
+  /** User who started the job. */
   declare requestedBy: string;
+  /** Bucket part 1: the subtopic (taxonomy_nodes.id). */
   declare subtopicId: string;
+  /** Bucket part 2: 'en' | 'hi' | 'sa'. */
   declare language: Language;
+  /** Bucket part 3: 1, 2 or 3. */
   declare difficulty: number;
+  /** 'on_demand' (a user needs questions now) or 'seed' (admin pre-fills the bank). */
   declare kind: GenerationJobKind;
+  /** Questions the user asked for (the request's `count`). */
   declare requestedCount: number;
+  /** Questions already in the bank when the job was planned. */
   declare availableCount: number;
+  /** Questions the job tries to add (planner.ts computeGap). Also what the teacher quota counts. */
   declare targetCount: number;
+  /** Items the model returned so far (before checks). Default 0. */
   declare producedCount: CreationOptional<number>;
+  /** Items saved to the bank so far (passed checks + dedupe). Default 0. */
   declare acceptedCount: CreationOptional<number>;
+  /** Saved items that got needs_review from verification. Default 0. */
   declare flaggedCount: CreationOptional<number>;
+  /** queued | running | paused | completed | partially_completed | failed | cancelled. */
   declare status: GenerationJobStatus;
+  /** Version of the generation prompt the job uses. */
   declare promptVersion: string;
   /** Rejected items by reason, e.g. { near_dup: 3, banned_phrase: 1 } (US-2.3). */
   declare rejectionCounts: CreationOptional<Record<string, number>>;
+  /** Total AI cost of this job in micro-USD (1 USD = 1,000,000). BIGINT in the DB. Default 0. */
   declare costUsdMicros: CreationOptional<number>;
+  /** Error message when the job failed, else null. */
   declare error: CreationOptional<string | null>;
+  /** For a budget-paused job: when it resumes (next 00:00 IST). Null otherwise. */
   declare resumeAt: CreationOptional<Date | null>;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
+  /** When the worker started running it; null until then. */
   declare startedAt: CreationOptional<Date | null>;
+  /** When it reached a final status; null until then. */
   declare finishedAt: CreationOptional<Date | null>;
 }
 
