@@ -269,6 +269,23 @@ export const embeddingOfSystem = async (id: string) => {
   return rows[0]?.embedding ?? null;
 };
 
+/**
+ * System-only: live questions that never got a real AI verification: verified by the S1 stub
+ * (`verification.skipped`), or stuck in `generated` since before `stuckBefore` (lost queue job).
+ */
+export const unverifiedSystem = async (stuckBefore: Date, limit: number) =>
+  (
+    await sequelize.query<{ id: string }>(
+      `SELECT id FROM questions
+        WHERE status NOT IN ('rejected', 'retired')
+          AND ((verification->>'skipped') = 'true'
+               OR (status = 'generated' AND created_at < :stuckBefore))
+        ORDER BY created_at ASC
+        LIMIT :limit`,
+      { replacements: { stuckBefore, limit }, type: QueryTypes.SELECT },
+    )
+  ).map((r) => r.id);
+
 /** System-only: ids of a generation job's questions in one status (resume after a crash). */
 export const idsByJobSystem = async (jobId: string, status: QuestionStatus) =>
   (

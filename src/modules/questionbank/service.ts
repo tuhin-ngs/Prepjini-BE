@@ -840,6 +840,9 @@ export const findNearDuplicates = async (
     .filter((r) => r.similarity >= threshold);
 };
 
+/** System-only: questions needing a (re)verification: S1-stub results, or stuck in `generated`. */
+export const listUnverified = (stuckBefore: Date, limit = 500) => repo.unverifiedSystem(stuckBefore, limit);
+
 /** System-only: ids of a generation job's questions in a status (resume after a crash). */
 export const listByJob = (jobId: string, status: QuestionStatus) => repo.idsByJobSystem(jobId, status);
 
