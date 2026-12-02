@@ -2,6 +2,11 @@ import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import {
+  ACTIVE_JOB_STATUSES,
+  AI_PROVIDERS,
+  AI_PURPOSES,
+  GENERATION_JOB_KINDS,
+  GENERATION_JOB_STATUSES,
   BLOOM_LEVELS,
   LANGUAGES,
   QUESTION_SOURCES,
@@ -33,6 +38,11 @@ describe('bootstrap.sql CHECK lists match src/shared/enums.ts', () => {
     ['question_reviews.action', `action IN (${sqlList(REVIEW_ACTIONS)})`],
     ['question_reports.reason', `reason IN (${sqlList(REPORT_REASONS)})`],
     ['question_reports.status', `status IN (${sqlList(REPORT_STATUSES)})`],
+    ['generation_jobs.kind', `kind IN (${sqlList(GENERATION_JOB_KINDS)})`],
+    ['generation_jobs.status', `status IN (${sqlList(GENERATION_JOB_STATUSES)})`],
+    ['one_active_job_per_bucket', `WHERE status IN (${sqlList(ACTIVE_JOB_STATUSES)})`],
+    ['ai_usage_ledger.provider', `provider IN (${sqlList(AI_PROVIDERS)})`],
+    ['ai_usage_ledger.purpose', `purpose IN (${sqlList(AI_PURPOSES)})`],
   ])('%s', (_name, expected) => {
     expect(sql).toContain(expected);
   });

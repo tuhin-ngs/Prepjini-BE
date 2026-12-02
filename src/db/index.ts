@@ -12,6 +12,9 @@ import { Question } from '../modules/questionbank/models/question.model';
 import { QuestionOption } from '../modules/questionbank/models/questionOption.model';
 import { QuestionReport, QuestionReview } from '../modules/questionbank/models/questionReview.model';
 import { AuditLog } from '../modules/admin/models/auditLog.model';
+import { GenerationJob } from '../modules/generation/models/generationJob.model';
+import { AiUsageLedger } from '../modules/generation/models/aiUsageLedger.model';
+import { AppSetting } from '../modules/generation/models/appSetting.model';
 
 /**
  * Every model, so sync() creates its table. A NEW model (e.g. the AI dev's GenerationJob) must
@@ -26,6 +29,9 @@ export const models = {
   QuestionReview,
   QuestionReport,
   AuditLog,
+  GenerationJob,
+  AiUsageLedger,
+  AppSetting,
 };
 
 // ---- Associations live in ONE place; models never import each other. ----
@@ -48,9 +54,9 @@ const defineAssociations = () => {
 };
 defineAssociations();
 
-const REQUIRED_EXTENSIONS = ['pgcrypto', 'citext', 'ltree', 'pg_trgm'];
-// pgvector is only needed once the AI developer adds questions.embedding (S2), so S0 boots without it.
-const OPTIONAL_EXTENSIONS = ['vector'];
+// pgvector is required since the AI work added questions.embedding (README "First-time setup").
+const REQUIRED_EXTENSIONS = ['pgcrypto', 'citext', 'ltree', 'pg_trgm', 'vector'];
+const OPTIONAL_EXTENSIONS: string[] = [];
 
 const ensureExtensions = async () => {
   for (const ext of REQUIRED_EXTENSIONS) {

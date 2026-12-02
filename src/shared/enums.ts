@@ -58,6 +58,31 @@ export type ReportStatus = (typeof REPORT_STATUSES)[number];
 
 export const CONTENT_FORMATS = ['md_katex_v1'] as const;
 
+// ---------- AI generation (AI-plan §4 S0–S1 item 1) ----------
+export const AI_PROVIDERS = ['gemini', 'fake', 'ollama'] as const;
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+
+export const AI_PURPOSES = ['generate', 'verify', 'embed'] as const;
+export type AiPurpose = (typeof AI_PURPOSES)[number];
+
+export const GENERATION_JOB_KINDS = ['on_demand', 'seed'] as const;
+export type GenerationJobKind = (typeof GENERATION_JOB_KINDS)[number];
+
+/** Spec §5.4 statuses + `paused` (budget pause/resume, AI-plan §10). */
+export const GENERATION_JOB_STATUSES = [
+  'queued',
+  'running',
+  'paused',
+  'completed',
+  'partially_completed',
+  'failed',
+  'cancelled',
+] as const;
+export type GenerationJobStatus = (typeof GENERATION_JOB_STATUSES)[number];
+
+/** Statuses that hold the "one active job per bucket" slot. */
+export const ACTIVE_JOB_STATUSES = ['queued', 'running', 'paused'] as const;
+
 /** Helper for SQL CHECK lists: `'a','b','c'` */
 export const sqlList = (values: readonly (string | number)[]) =>
   values.map((v) => (typeof v === 'number' ? String(v) : `'${v}'`)).join(',');

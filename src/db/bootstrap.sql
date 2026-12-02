@@ -171,3 +171,31 @@ CREATE INDEX IF NOT EXISTS audit_log_tenant_created_idx ON audit_log (tenant_id,
 CREATE INDEX IF NOT EXISTS audit_log_actor_idx ON audit_log (actor_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS audit_log_entity_idx ON audit_log (entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS audit_log_action_idx ON audit_log (action, created_at DESC);
+
+-- =====================================================================================
+-- AI section (owner: AI developer, AI-plan §4 S0–S1 item 1). Value lists match src/shared/enums.ts.
+-- =====================================================================================
+
+-- ---------- questions.embedding (column declared on the Question model) ----------
+CREATE INDEX IF NOT EXISTS q_embedding_hnsw ON questions USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS q_generation_job_idx ON questions (generation_job_id, status)
+  WHERE generation_job_id IS NOT NULL;
+
+-- ---------- generation_jobs ----------
+SELECT pj_add_check('generation_jobs', 'generation_jobs_language_check', $c$language IN ('en','hi','sa')$c$);
+SELECT pj_add_check('generation_jobs', 'generation_jobs_difficulty_check', $c$difficulty BETWEEN 1 AND 3$c$);
+SELECT pj_add_check('generation_jobs', 'generation_jobs_kind_check', $c$kind IN ('on_demand','seed')$c$);
+SELECT pj_add_check('generation_jobs', 'generation_jobs_status_check', $c$status IN ('queued','running','paused','completed','partially_completed','failed','cancelled')$c$);
+SELECT pj_add_check('generation_jobs', 'generation_jobs_counts_check', $c$requested_count > 0 AND target_count >= 0 AND available_count >= 0$c$);
+-- spec §5.4 + `paused` (a paused job keeps the bucket slot so others attach to it)
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_job_per_bucket ON generation_jobs (subtopic_id, language, difficulty)
+  WHERE status IN ('queued','running','paused');
+CREATE INDEX IF NOT EXISTS generation_jobs_requester_idx ON generation_jobs (requested_by, created_at DESC);
+CREATE INDEX IF NOT EXISTS generation_jobs_status_idx ON generation_jobs (status, created_at DESC);
+
+-- ---------- ai_usage_ledger ----------
+SELECT pj_add_check('ai_usage_ledger', 'ai_usage_ledger_provider_check', $c$provider IN ('gemini','fake','ollama')$c$);
+SELECT pj_add_check('ai_usage_ledger', 'ai_usage_ledger_purpose_check', $c$purpose IN ('generate','verify','embed')$c$);
+CREATE INDEX IF NOT EXISTS ai_usage_day ON ai_usage_ledger (tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS ai_usage_created_idx ON ai_usage_ledger (created_at);
+CREATE INDEX IF NOT EXISTS ai_usage_job_idx ON ai_usage_ledger (job_id) WHERE job_id IS NOT NULL;

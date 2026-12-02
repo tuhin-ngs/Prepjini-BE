@@ -19,9 +19,11 @@ import {
 } from '../../../shared/enums';
 
 /**
- * Spec §5.3 questions, WITHOUT the `embedding` column. The AI developer adds
- * `embedding: { type: 'VECTOR(768)' }` here (and the HNSW index in bootstrap.sql).
- * Because schema is synced with alter, a column added only in SQL would be dropped.
+ * Spec §5.3 questions, including `embedding vector(768)` (added by the AI developer; the HNSW
+ * index is in bootstrap.sql). Because schema is synced with alter, a column added only in SQL
+ * would be dropped, so it must stay declared here.
+ * The default scope leaves `embedding` out (~10 KB per row); the AI code reads/writes it with
+ * raw SQL through questionbank/service.ts.
  */
 export class Question extends Model<InferAttributes<Question>, InferCreationAttributes<Question>> {
   declare id: CreationOptional<string>;
@@ -43,6 +45,8 @@ export class Question extends Model<InferAttributes<Question>, InferCreationAttr
   declare generationJobId: CreationOptional<string | null>;
   declare aiModel: CreationOptional<string | null>;
   declare verification: CreationOptional<Record<string, unknown> | null>;
+  /** pgvector text form '[0.1,0.2,…]'; null until embedded. Excluded by the default scope. */
+  declare embedding: CreationOptional<string | null>;
   declare tags: CreationOptional<string[]>;
   declare createdBy: CreationOptional<string | null>;
   declare approvedBy: CreationOptional<string | null>;
@@ -89,6 +93,8 @@ Question.init(
     generationJobId: { type: DataTypes.UUID, allowNull: true },
     aiModel: { type: DataTypes.TEXT, allowNull: true },
     verification: { type: DataTypes.JSONB, allowNull: true },
+    // dimension = EMBEDDING_DIM (768); changing it needs a re-embed of every question
+    embedding: { type: 'VECTOR(768)', allowNull: true },
     tags: textArray(),
     createdBy: fk('users', { allowNull: true }),
     approvedBy: fk('users', { allowNull: true }),
@@ -97,5 +103,10 @@ Question.init(
     createdAt: timestampNow(),
     updatedAt: timestampNow(),
   },
-  { sequelize, tableName: 'questions', modelName: 'Question' },
+  {
+    sequelize,
+    tableName: 'questions',
+    modelName: 'Question',
+    defaultScope: { attributes: { exclude: ['embedding'] } },
+  },
 );
