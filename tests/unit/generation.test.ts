@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GeneratedQuestion } from '../../src/ai';
-import { keyIndexOf, toBankItem } from '../../src/modules/generation/mapper';
+import { keyIndexOf, stripOptionLabel, toBankItem } from '../../src/modules/generation/mapper';
 import {
   batchChecks,
   correctIsLongest,
@@ -33,6 +33,20 @@ describe('toBankItem (model shape → bank shape)', () => {
     expect(keyIndexOf(item)).toBe(1);
     expect(item.tags).toHaveLength(5);
     expect(item).toMatchObject({ subtopicId: 'sub-1', language: 'en', difficulty: 2, aiModel: 'gemini-x' });
+  });
+
+  it('strips option labels the model added ("(A) …", "b. …"), keeps normal text', () => {
+    const item = toBankItem(
+      gq({
+        options: ['(A) 50 m', ' B) $50\\tan 70^\\circ$ m', 'c. 70 m', 'Apples'],
+        distractorRationales: ['(A) given distance', 'B) right', 'x', 'D: wrong'],
+      }),
+      bucket,
+      'm',
+    );
+    expect(item.options.map((o) => o.content)).toEqual(['50 m', '$50\\tan 70^\\circ$ m', '70 m', 'Apples']);
+    expect(item.options.map((o) => o.rationale)).toEqual(['given distance', 'right', 'x', 'wrong']);
+    expect(stripOptionLabel('A cat sat')).toBe('A cat sat'); // "A" without ) . : is a word
   });
 
   it('a generated item passes the BE static checks', () => {

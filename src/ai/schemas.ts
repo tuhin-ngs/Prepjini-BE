@@ -59,13 +59,29 @@ export const VerificationSchema = z.object({
   issues: z.array(z.string()).default([]),
 });
 
+/**
+ * LaTeX commands whose first letter is also a JSON escape (\b \f \n \r \t). When a model writes
+ * "\frac" in a JSON string with ONE backslash, JSON.parse turns "\f" into a form-feed and the
+ * maths breaks. Only these whole command names are repaired (to "\\frac"), so a real newline
+ * followed by ordinary text ("\nThe …") is left alone.
+ */
+const LATEX_ESCAPE_COMMANDS =
+  // \ne, \ni, \nu are left out on purpose: "\ne.g." / "\ni.e." are more likely a real newline.
+  'beta|bar|binom|begin|boxed|bigl|bigr|big|bmod|bot|bullet|frac|forall|flat|neq|nabla|neg|notin|not|nleq|ngeq|right|rho|rangle|rfloor|rceil|rm|times|theta|tanh|tan|tau|textbf|text|therefore|tfrac|triangle|tilde|top|to';
+const LOST_LATEX_ESCAPE = new RegExp(`(?<!\\\\)\\\\(${LATEX_ESCAPE_COMMANDS})(?![A-Za-z])`, 'g');
+
+/** Double the backslash of LaTeX commands that JSON would otherwise read as an escape. */
+export const repairLatexEscapes = (json: string) => json.replace(LOST_LATEX_ESCAPE, '\\\\$1');
+
 /** JSON.parse that turns bad JSON into a retryable schema error. Tolerates ```json fences. */
 export const parseJson = (text: string | undefined | null): unknown => {
   if (!text || !text.trim()) throw new AiError('schema', 'Empty model response');
-  const cleaned = text
-    .trim()
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '');
+  const cleaned = repairLatexEscapes(
+    text
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, ''),
+  );
   try {
     return JSON.parse(cleaned);
   } catch {

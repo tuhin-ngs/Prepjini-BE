@@ -12,7 +12,7 @@ import {
   verificationPrompt,
 } from '../../src/ai/prompts';
 import { backoffDelay, withRetry } from '../../src/ai/retry';
-import { parseGenerationResponse, parseVerificationResponse } from '../../src/ai/schemas';
+import { parseGenerationResponse, parseVerificationResponse, repairLatexEscapes } from '../../src/ai/schemas';
 import { scriptRatio } from '../../src/content';
 
 const spec = (over: Partial<GenerationSpec> = {}): GenerationSpec => ({
@@ -102,6 +102,19 @@ describe('response schemas (Appendix B)', () => {
     expect(() => parseGenerationResponse('{"questions": [')).toThrow(AiError);
     expect(() => parseGenerationResponse('{"items": []}')).toThrow(/questions/);
     expect(() => parseGenerationResponse('')).toThrow(AiError);
+  });
+
+  it('repairs LaTeX commands whose backslash JSON would swallow (\\frac → form feed)', () => {
+    // what small models actually send: ONE backslash before frac/theta/times inside a JSON string
+    const raw = String.raw`{"questions":[{"stem":"Find $\tan\theta$ when $\frac{1}{2} \times 4$","options":["$1$","$2$","$3$","$4$"],"correctIndex":1,"explanation":"Since $\frac{1}{2} \times 4 = 2$.\nThe answer is 2.","distractorRationales":["a","b","c","d"],"bloomLevel":"apply"}]}`;
+    const q = parseGenerationResponse(raw).items[0]!;
+    expect(q.stem).toBe('Find $\\tan\\theta$ when $\\frac{1}{2} \\times 4$');
+    expect(q.explanation).toBe('Since $\\frac{1}{2} \\times 4 = 2$.\nThe answer is 2.'); // real newline kept
+  });
+
+  it('leaves correctly escaped LaTeX and ordinary newlines alone', () => {
+    const ok = JSON.stringify({ s: 'a $\\frac{1}{2}$\ne.g. this\ni.e. that\tto' });
+    expect(repairLatexEscapes(ok)).toBe(ok);
   });
 
   it('accepts ```json fences', () => {
