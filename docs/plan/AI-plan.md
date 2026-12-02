@@ -253,6 +253,7 @@ The spec .docx is not edited; these decisions override it (see also BE-plan §9)
 - **Near-duplicate of an authored question** is a warning (`verification.nearDuplicates`), not a block, as spec says "near-dup warning".
 
 ## 11. Implementation status (2026-12-02, branch `ai/s1-foundation`)
+Setup and day-to-day use: [../AI-setup-guide.md](../AI-setup-guide.md).
 - **Done and tested** (fake provider; real Postgres 18 + pgvector + Redis): everything in §4 S0–S1 and S2, the Ollama provider (smoke test passed with gemma3:4b + qwen3:4b), and the scripts `ai:eval`, `ai:eval:summary`, `ai:wrong-key`, `ai:backfill`, `ai:smoke:ollama`.
 - **Needs a Gemini key:** first real calls; US-2.2 (≥ 95% Devanagari pass on 200 hi/sa items, use `ai:eval`); US-2.4 (`ai:wrong-key` on the academic team's 50-question set); the ≥ 95% launch target (`ai:eval` + content-admin scoring + `ai:eval:summary`). Set MODEL_PRICING from Google's current price list first.
 - **Needs BE review:** the shared files listed in the commits (question bank, identity, config, worker registry, routes, vitest config).

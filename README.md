@@ -34,6 +34,8 @@ You need PostgreSQL 17 with pgvector, and Redis 7 (Docker). The full first-time 
 
 ### AI (AI-plan.md)
 
+Full step-by-step setup (pgvector, Redis, providers, quality runs, troubleshooting): **[docs/AI-setup-guide.md](docs/AI-setup-guide.md)**.
+
 `AI_PROVIDER` in `.env`: `fake` (fixtures, default, tests), `ollama` (local models, dev only) or `gemini` (real, paid).
 Run `npm run worker` too: AI generation jobs and the verification of authored questions run there.
 Without a worker, set `AI_VERIFY_INLINE=true` so authored questions are verified inside the request.
