@@ -793,6 +793,9 @@ export const findByHash = async (hash: string) => {
  * Top-k similar questions (same subtopic + language) by embedding cosine (spec §7.3, AI-plan S2
  * item 6). Only questions a viewer of this question may also see: the shared bank plus the
  * question's own tenant. [] when the question has no embedding yet.
+ * Steps: load the question ([] if missing) → read its stored embedding → nearestSystem (exact
+ * scan, itself excluded) → load those rows and summarize them, keeping the similarity order.
+ * No similarity threshold here: it always returns the k closest, however far they are.
  */
 export const findSimilar = async (questionId: string, k = 3): Promise<QuestionSummaryDto[]> => {
   const q = await repo.findById(questionId);
@@ -815,7 +818,10 @@ export const findSimilar = async (questionId: string, k = 3): Promise<QuestionSu
 
 // ---- AI pipeline helpers (written by the AI dev, reviewed by the BE dev; AI-plan §2) ----
 
-/** System-only: store a question's embedding (number[] of EMBEDDING_DIM). */
+/**
+ * System-only: store a question's embedding (number[] of EMBEDDING_DIM).
+ * The array is turned into pgvector's text form '[0.1,0.2,…]' for the raw SQL update.
+ */
 export const setEmbedding = async (questionId: string, vector: number[]) => {
   await repo.setEmbeddingSystem(questionId, `[${vector.join(',')}]`);
 };
@@ -823,6 +829,9 @@ export const setEmbedding = async (questionId: string, vector: number[]) => {
 /**
  * System-only: live questions in this subtopic + language whose embedding has cosine similarity
  * ≥ threshold with `vector`, most similar first (all tenants, same scope as q_hash_live).
+ * Fetches the `limit` nearest (default 1) and keeps those at or above `threshold`. With the
+ * default 1, the result is [] or the single closest match: enough for a yes/no duplicate check.
+ * Returns [{ id, similarity }] with similarity as a number.
  */
 export const findNearDuplicates = async (
   bucket: Pick<BucketKey, 'subtopicId' | 'language'>,
@@ -840,13 +849,20 @@ export const findNearDuplicates = async (
     .filter((r) => r.similarity >= threshold);
 };
 
-/** System-only: questions needing a (re)verification: S1-stub results, or stuck in `generated`. */
+/**
+ * System-only: questions needing a (re)verification: S1-stub results, or stuck in `generated`.
+ * Returns ids (oldest first, at most `limit`); used by scripts/ai-eval/backfill-verification.ts.
+ */
 export const listUnverified = (stuckBefore: Date, limit = 500) => repo.unverifiedSystem(stuckBefore, limit);
 
 /** System-only: ids of a generation job's questions in a status (resume after a crash). */
 export const listByJob = (jobId: string, status: QuestionStatus) => repo.idsByJobSystem(jobId, status);
 
-/** System-only: what the verifier needs (key kept separate; it is never sent to the model). */
+/**
+ * System-only: what the verifier needs (key kept separate; it is never sent to the model).
+ * Returns null if the question does not exist. `options` are the option texts in canonical position order;
+ * keyIndex is the position of the correct one (-1 if none is marked correct).
+ */
 export const getForVerification = async (questionId: string) => {
   const q = await repo.findById(questionId);
   if (!q) return null;

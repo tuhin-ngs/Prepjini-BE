@@ -12,6 +12,7 @@ import { Question } from '../modules/questionbank/models/question.model';
 import { QuestionOption } from '../modules/questionbank/models/questionOption.model';
 import { QuestionReport, QuestionReview } from '../modules/questionbank/models/questionReview.model';
 import { AuditLog } from '../modules/admin/models/auditLog.model';
+// AI generation models: job rows, one ledger row per AI call (cost metering), admin AI settings.
 import { GenerationJob } from '../modules/generation/models/generationJob.model';
 import { AiUsageLedger } from '../modules/generation/models/aiUsageLedger.model';
 import { AppSetting } from '../modules/generation/models/appSetting.model';
@@ -55,6 +56,9 @@ const defineAssociations = () => {
 defineAssociations();
 
 // pgvector is required since the AI work added questions.embedding (README "First-time setup").
+// Without it the `VECTOR(768)` column cannot be created, so boot must fail loudly (a failed
+// CREATE EXTENSION here throws). OPTIONAL_EXTENSIONS is kept (now empty) for future extensions
+// that the app can run without.
 const REQUIRED_EXTENSIONS = ['pgcrypto', 'citext', 'ltree', 'pg_trgm', 'vector'];
 const OPTIONAL_EXTENSIONS: string[] = [];
 

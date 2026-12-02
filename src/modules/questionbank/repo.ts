@@ -209,7 +209,11 @@ export const recentStemsSystem = async (
     })
   ).map((q) => q.stem);
 
-/** System-only: store a question's embedding (pgvector text form '[…]'). */
+/**
+ * System-only: store a question's embedding (pgvector text form '[…]').
+ * Raw SQL because the column is a pgvector type that Sequelize does not know; the text is cast
+ * to `vector` inside Postgres. No tenant filter: only AI pipeline code calls this.
+ */
 export const setEmbeddingSystem = (id: string, vector: string) =>
   sequelize.query('UPDATE questions SET embedding = CAST(:vector AS vector) WHERE id = :id', {
     replacements: { id, vector },
@@ -220,6 +224,17 @@ export const setEmbeddingSystem = (id: string, vector: string) =>
  * language. Exact scan on purpose: a bucket is small (hundreds of rows) and the HNSW index
  * post-filters by subtopic, so it can return too few rows; `+ 0` keeps the planner off it.
  * `sharedOrTenant`: limit to the shared bank plus that tenant (undefined = every tenant).
+ *
+ * How it works:
+ * - `<=>` is pgvector's cosine DISTANCE (0 = same direction, up to 2 = opposite), so
+ *   similarity = 1 - distance.
+ * - Ordering by `distance + 0` instead of the plain distance means the ORDER BY no longer
+ *   matches the index expression, so Postgres cannot use the HNSW index and does an exact scan
+ *   over the rows the WHERE clause selected. Exact results matter for duplicate detection.
+ * - "live" = not rejected / retired, and only rows that already have an embedding.
+ * - `sharedOrTenant` null → shared bank only; a tenant id → shared bank + that tenant.
+ * Input `vector` is pgvector text '[…]'. Returns up to `limit` rows { id, similarity },
+ * most similar first (pg may return similarity as a string; callers convert with Number).
  */
 export const nearestSystem = (
   where: { subtopicId: string; language: Language; excludeId?: string; sharedOrTenant?: string | null },
@@ -260,7 +275,11 @@ export const nearestSystem = (
   );
 };
 
-/** System-only: a question's stored embedding as pgvector text, or null. */
+/**
+ * System-only: a question's stored embedding as pgvector text, or null.
+ * `::text` returns the '[…]' form, which can be passed straight back into nearestSystem.
+ * (The model's default scope leaves `embedding` out, so it is read with raw SQL.)
+ */
 export const embeddingOfSystem = async (id: string) => {
   const rows = await sequelize.query<{ embedding: string | null }>(
     'SELECT embedding::text AS embedding FROM questions WHERE id = :id',
@@ -272,6 +291,7 @@ export const embeddingOfSystem = async (id: string) => {
 /**
  * System-only: live questions that never got a real AI verification: verified by the S1 stub
  * (`verification.skipped`), or stuck in `generated` since before `stuckBefore` (lost queue job).
+ * Oldest first, at most `limit` ids. Used by the verification backfill.
  */
 export const unverifiedSystem = async (stuckBefore: Date, limit: number) =>
   (
@@ -286,7 +306,11 @@ export const unverifiedSystem = async (stuckBefore: Date, limit: number) =>
     )
   ).map((r) => r.id);
 
-/** System-only: ids of a generation job's questions in one status (resume after a crash). */
+/**
+ * System-only: ids of a generation job's questions in one status (resume after a crash).
+ * Oldest first. The partial index q_generation_job_idx (generation_job_id, status) in
+ * bootstrap.sql exists for this lookup.
+ */
 export const idsByJobSystem = async (jobId: string, status: QuestionStatus) =>
   (
     await Question.findAll({

@@ -8,7 +8,9 @@ import { env } from './env';
  */
 export const QUEUE_NAMES = {
   email: 'email',
+  // one BullMQ job per generation_jobs row; BullMQ job id = DB id (see planGeneration)
   generation: 'generation',
+  // one BullMQ job per authored/imported question (see enqueueVerification)
   verification: 'verification',
 } as const;
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];

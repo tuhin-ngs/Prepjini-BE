@@ -14,7 +14,11 @@ import { decideStatus, failedVerificationJson, verificationJson, type Verificati
  * Verification for teacher-authored and imported questions (AI-plan S2 item 4):
  * embed → near-duplicate WARNING (stored, shown to reviewers, not blocking) → independent solve
  * → questionbank.setVerification (generated → auto_verified / needs_review).
+ * Runs on the `verification` queue (enqueueVerification in ../service.ts), or inline when
+ * AI_VERIFY_INLINE is set.
  */
+
+/** Options for runVerification: provider/fake/retry are test hooks. */
 export interface VerifyRunOptions {
   provider?: AiProvider;
   fake?: FakeOptions;
@@ -23,6 +27,24 @@ export interface VerifyRunOptions {
   lastAttempt?: boolean;
 }
 
+/**
+ * Verify one question. Input: question id (+ options). Output: the new status
+ * ('auto_verified' | 'needs_review'), or 'skipped' if the question is gone or has no correct
+ * option (keyIndex -1).
+ *
+ * Walkthrough:
+ *  1. Load what the verifier needs. AI cost is metered to the question's tenant, or to the
+ *     platform tenant for shared-bank questions (ownerTenantId null). jobId is null (no job).
+ *  2. Embed stem + options and store the embedding (used later for similar / near-dup lookups).
+ *  3. Look for up to 3 near duplicates (cosine ≥ dedupeSimilarity, itself excluded). Unlike
+ *     generation this does NOT block: the matches are stored in the verification JSON as a
+ *     warning for the reviewer.
+ *  4. Independent solve (the model gets stem + options, not the key); decideStatus compares.
+ *  5. Errors: a retryable error (transient AI error, or any non-AI error) is rethrown so BullMQ
+ *     retries, unless this is the last attempt. A non-transient AI error, or the last attempt,
+ *     stores a "failed verification" and sends the question to human review instead.
+ *  6. setVerification writes the JSON and moves the status.
+ */
 export const runVerification = async (questionId: string, opts: VerifyRunOptions = {}) => {
   const q = await questionbank.getForVerification(questionId);
   if (!q || q.keyIndex < 0) return 'skipped';
@@ -67,5 +89,10 @@ export const runVerification = async (questionId: string, opts: VerifyRunOptions
   return status;
 };
 
+/**
+ * BullMQ processor for the `verification` queue. lastAttempt = this attempt (attemptsMade + 1)
+ * has reached the job's `attempts` option (default 1), so runVerification stops throwing and
+ * stores a failed verification instead of letting the job end in BullMQ's failed list.
+ */
 export const verificationProcessor = (bj: Job<{ questionId: string }>) =>
   runVerification(bj.data.questionId, { lastAttempt: bj.attemptsMade + 1 >= (bj.opts.attempts ?? 1) });

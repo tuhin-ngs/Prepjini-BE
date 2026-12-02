@@ -93,7 +93,9 @@ Question.init(
     generationJobId: { type: DataTypes.UUID, allowNull: true },
     aiModel: { type: DataTypes.TEXT, allowNull: true },
     verification: { type: DataTypes.JSONB, allowNull: true },
-    // dimension = EMBEDDING_DIM (768); changing it needs a re-embed of every question
+    // dimension = EMBEDDING_DIM (768); changing it needs a re-embed of every question.
+    // The type is a raw string because Sequelize has no pgvector type; the `vector` extension
+    // must be installed (it is in REQUIRED_EXTENSIONS, src/db/index.ts).
     embedding: { type: 'VECTOR(768)', allowNull: true },
     tags: textArray(),
     createdBy: fk('users', { allowNull: true }),
@@ -107,6 +109,8 @@ Question.init(
     sequelize,
     tableName: 'questions',
     modelName: 'Question',
+    // Normal queries never load the ~10 KB embedding. To read it, use raw SQL
+    // (repo.embeddingOfSystem) rather than the model.
     defaultScope: { attributes: { exclude: ['embedding'] } },
   },
 );

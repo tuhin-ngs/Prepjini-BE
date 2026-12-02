@@ -19,6 +19,9 @@ export interface ProcessorDef {
  */
 export const processors: ProcessorDef[] = [
   { queue: 'email', processor: emailProcessor, concurrency: 2, limiter: { max: 5, duration: 1000 } },
+  // AI generation jobs (processors/generate.ts): up to 2 jobs at once per worker process; each
+  // job is long (many batches) and already runs 5 verifications in parallel inside.
   { queue: 'generation', processor: generationProcessor, concurrency: 2 },
+  // Embed + verify one teacher-authored / imported question (processors/verify.ts).
   { queue: 'verification', processor: verificationProcessor, concurrency: 3 },
 ];

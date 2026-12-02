@@ -16,9 +16,14 @@ import {
 import { AiSettingsPatch, AiSettingsSchema } from './settings';
 
 // Spec §6.8: 10 requests / minute / user on the generation endpoints that can start work.
+// Applied only to the POST routes (plan, create job, cancel). The GET routes (job status, SSE)
+// are not limited on purpose: they start no AI work and cost nothing, and the FE polls
+// GET /jobs/:id repeatedly as the SSE fallback, which would quickly use up 10/min.
 const generationRate = rateLimit({ name: 'ai.generation', windowSec: 60, max: 10, by: 'user' });
 
 // =============================================================== /generation
+// Every /generation route needs a logged-in user with the `ai.generate` permission. Finer rules
+// live in the service: seed jobs need `ai.seed`; cancel needs owner or admin.
 export const generationRouter = Router();
 generationRouter.use(authenticate, requirePermission('ai.generate'));
 
@@ -101,6 +106,7 @@ docRoute({
 });
 
 // =============================================================== /admin/settings
+// Read and change AI settings: `admin.settings` permission only.
 export const adminSettingsRouter = Router();
 adminSettingsRouter.use(authenticate, requirePermission('admin.settings'));
 adminSettingsRouter.get('/', c.getSettings);

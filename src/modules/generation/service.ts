@@ -33,6 +33,14 @@ import {
 /**
  * Generation module: exported service (AI-plan §4 S2 item 8). The question bank calls
  * staticChecks / enqueueVerification / invalidatePoolCache with fixed signatures.
+ *
+ * What lives here:
+ * - the per-tenant pool-count cache (how many published questions a bucket already has),
+ * - enqueueVerification (embed + AI-verify one teacher-authored / imported question),
+ * - planGeneration: the spec §6.4 "use the bank, attach to a running job, or start one job" flow,
+ *   including the Redis lock that makes many parallel requests start only ONE job per bucket,
+ * - job read / cancel, and the admin AI-usage report and AI settings.
+ * The worker that actually runs a job is processors/generate.ts.
  */
 export { staticChecks, DEFAULT_BANNED_PHRASES, type CheckItem, type CheckResult } from './staticChecks';
 export { getSettings } from './settings';
@@ -47,12 +55,30 @@ export interface Bucket {
 // ================================================================ pool cache (spec §6.4)
 // countPublished is per tenant (shared bank + the school's own), so each tenant has its own
 // key; a per-bucket set lists them so invalidation clears every tenant at once.
+//
+// Keys used (all in the cache Redis):
+//   pool:{tenantId | 'shared'}:{subtopicId}:{language}:{difficulty} → cached count (JSON number)
+//   poolkeys:{subtopicId}:{language}:{difficulty}                    → Redis SET of the pool:* keys
+//                                                                      created for that bucket
+// invalidatePoolCache only receives a bucket (its signature is fixed and has no tenant), so it
+// reads the SET to find every tenant's key for that bucket and deletes them all.
+
+/** How long a cached pool count lives (seconds). Short, so a missed invalidation heals quickly. */
 const POOL_TTL_SEC = 60;
+/** "subtopic:language:difficulty": the shared suffix of every per-bucket key (cache + lock). */
 const bucketKey = (b: Bucket) => `${b.subtopicId}:${b.language}:${b.difficulty}`;
+/** Cache key of one tenant's count for one bucket (a null tenant uses 'shared'). */
 const poolKey = (b: Bucket, tenantId: string | null) => `pool:${tenantId ?? 'shared'}:${bucketKey(b)}`;
+/** Key of the Redis SET that lists every poolKey created for this bucket. */
 const poolSetKey = (b: Bucket) => `poolkeys:${bucketKey(b)}`;
 
-/** Published questions in the bucket this tenant can draw from, cached ≤ 60 s. */
+/**
+ * Published questions in the bucket this tenant can draw from, cached ≤ 60 s.
+ * Inputs: the bucket and the caller's tenant id (may be null; passed on to countPublished).
+ * Output: the count (from cache, or from questionbank.countPublished on a miss).
+ * Steps: 1) register this tenant's key in the bucket's SET (kept 24 h) so invalidation can
+ * find it; this is best-effort and its errors are ignored; 2) cache-aside read via getOrSetJson.
+ */
 export const poolCount = async (b: Bucket, tenantId: string | null): Promise<number> => {
   const key = poolKey(b, tenantId);
   try {
@@ -67,7 +93,12 @@ export const poolCount = async (b: Bucket, tenantId: string | null): Promise<num
   return getOrSetJson(key, POOL_TTL_SEC, () => questionbank.countPublished(b, tenantId));
 };
 
-/** Drop every tenant's cached pool count for a bucket (after publish/retire/restore, job end). */
+/**
+ * Drop every tenant's cached pool count for a bucket (after publish/retire/restore, job end).
+ * Reads the bucket's SET of keys, then deletes those keys and the SET itself.
+ * Never throws: on a Redis error it only logs a warning, because the 60 s TTL limits how long
+ * a stale count can live anyway.
+ */
 export const invalidatePoolCache = async (bucket: Bucket): Promise<void> => {
   try {
     const keys = await cacheRedis.smembers(poolSetKey(bucket));
@@ -86,6 +117,13 @@ export const invalidatePoolCache = async (bucket: Bucket): Promise<void> => {
  * (AI-plan S2 item 4). The processor ends with questionbank.setVerification().
  * Never throws: a failed enqueue must not fail the teacher's save (the question then stays
  * `generated`; the backfill script picks it up).
+ *
+ * Two modes:
+ * - AI_VERIFY_INLINE=true (tests, local dev without a worker): run the verification right here,
+ *   inside the request, as the last attempt (so an AI failure stores a "failed verification"
+ *   and sends the question to human review instead of throwing).
+ * - otherwise: add a job to the `verification` queue. The BullMQ job id includes Date.now(), so
+ *   re-verifying the same question later (e.g. after an edit) is a new job, not a no-op.
  */
 export const enqueueVerification = async (questionId: string): Promise<void> => {
   try {
@@ -104,8 +142,13 @@ export const enqueueVerification = async (questionId: string): Promise<void> => 
 };
 
 // ================================================================ jobs
+/** null/undefined → 0, anything else → Number (costUsdMicros may come back from pg as a string). */
 const toNumber = (v: unknown) => Number(v ?? 0);
 
+/**
+ * DB row → API shape. Cost is stored in micro-dollars (integer) and returned as USD;
+ * dates become ISO strings; missing rejection counts become {}.
+ */
 export const toJobDto = (j: GenerationJob): GenerationJobDto => ({
   id: j.id,
   subtopicId: j.subtopicId,
@@ -129,10 +172,26 @@ export const toJobDto = (j: GenerationJob): GenerationJobDto => ({
   finishedAt: j.finishedAt ? j.finishedAt.toISOString() : null,
 });
 
+// ---- bucket lock (Redis) ----
+// While a job for a bucket is being created/run, Redis key genlock:{bucket} holds that job's id.
+// It is the FAST guard against two jobs for the same bucket; the DB partial unique index
+// `one_active_job_per_bucket` (bootstrap.sql) is the FINAL guard if the lock is ever lost.
+
+/**
+ * Lock lifetime (10 min). If a worker dies the lock frees itself; a healthy running job keeps
+ * extending it with refreshLock after every batch.
+ */
 const LOCK_TTL_MS = 10 * 60 * 1000;
+/** Redis key of the bucket lock; its value is the id of the job that holds it. */
 export const lockKey = (b: Bucket) => `genlock:${bucketKey(b)}`;
 
-/** Release the bucket lock only if this job still holds it. */
+/**
+ * Release the bucket lock only if this job still holds it.
+ * Why compare first: the lock may have expired and been taken by ANOTHER job; a plain DEL would
+ * delete that other job's lock. The Lua script does "get, compare with jobId, del" atomically
+ * inside Redis, so nothing can change the key between the check and the delete.
+ * Never throws: on error it logs a warning; the lock then simply expires after its TTL.
+ */
 export const releaseLock = async (b: Bucket, jobId: string) => {
   try {
     await redis.eval(
@@ -149,7 +208,12 @@ export const releaseLock = async (b: Bucket, jobId: string) => {
   }
 };
 
-/** Keep the lock alive while a long job runs (the partial unique index stays the final guard). */
+/**
+ * Keep the lock alive while a long job runs (the partial unique index stays the final guard).
+ * Same compare-first Lua idea as releaseLock: reset the TTL to LOCK_TTL_MS (PEXPIRE) only if
+ * the key still holds this jobId, so we never extend another job's lock.
+ * Best-effort: errors are ignored.
+ */
 export const refreshLock = async (b: Bucket, jobId: string) => {
   try {
     await redis.eval(
@@ -164,9 +228,15 @@ export const refreshLock = async (b: Bucket, jobId: string) => {
   }
 };
 
+/** Promise that resolves after `ms` milliseconds. */
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** The job another request is creating right now: wait briefly for its row to commit. */
+/**
+ * The job another request is creating right now: wait briefly for its row to commit.
+ * Why: the lock holder sets the Redis lock BEFORE it inserts the DB row, so a request that lost
+ * the lock can see the holder's job id while the row does not exist yet. We poll the DB every
+ * 50 ms, at most 20 times (about 1 s). Returns the row, or null if it never appeared.
+ */
 const waitForJob = async (jobId: string) => {
   for (let i = 0; i < 20; i++) {
     const j = await repo.findJob(jobId);
@@ -176,6 +246,11 @@ const waitForJob = async (jobId: string) => {
   return null;
 };
 
+/**
+ * Build the "attach" answer: the caller should follow an existing job instead of starting one.
+ * `job` may be null when we only know the job id (the holder's row was not visible yet);
+ * then the `job` field is left out and the client follows the id. dryRun is always false here.
+ */
 const attach = (
   job: GenerationJob | null,
   jobId: string,
@@ -193,6 +268,34 @@ const attach = (
 /**
  * Spec §6.4 cache-first request flow. dryRun (POST /generation/plan) answers use_bank / attach /
  * generating without creating anything; POST /generation/jobs creates the job.
+ *
+ * Inputs: the caller's ctx, the request body (bucket, count, mode, kind) and { dryRun }.
+ * Output: PlanResultDto with action 'use_bank' | 'attach' | 'generating'.
+ * Throws: 403 (seed job without ai.seed), validation error (language not offered), errors from
+ * assertActiveSubtopic, 402 / 429 from checkBudget (budget, teacher quota, concurrency),
+ * 409 conflict when another request is starting a job and we cannot find it.
+ *
+ * Walkthrough:
+ *  1. Permission + subtopic checks; build the bucket (subtopic + language + difficulty).
+ *  2. Pool count for this tenant (cached ≤ 60 s) and computeGap → how many are missing.
+ *     Enough in the bank → 'use_bank' (no AI call, no job).
+ *  3. An active job (queued/running/paused) already exists for the bucket → 'attach' to it.
+ *  4. checkBudget (platform cap, teacher quota and concurrency). Dry run stops here.
+ *  5. Generate the new job id FIRST, then try to take the Redis lock with SET NX PX
+ *     (NX = only if nobody holds it; PX = expires after LOCK_TTL_MS). The lock value is our id,
+ *     so others can find our job and only we can release it.
+ *  6. Lock not acquired → someone else is creating the job: read the holder's id from the lock
+ *     and wait for its row (waitForJob), then 'attach'. If the lock vanished meanwhile, look for
+ *     any active job. Nothing found at all → 409 "please try again".
+ *  7. Insert the row with insertJobIfFree. The partial unique index `one_active_job_per_bucket`
+ *     is the final guard (e.g. the lock expired or Redis lost it): on conflict it returns null,
+ *     we release our lock and 'attach' to the winner (or 409 if it cannot be found).
+ *  8. Audit, then enqueue on BullMQ with jobId = DB id, so enqueueing the same job twice is a
+ *     no-op. Seed jobs get priority 10 (lower priority than teacher jobs at 1) and wait behind them.
+ *
+ * Why 20 parallel requests for one empty bucket give exactly 1 job: all may pass steps 2–4, but
+ * only one SET NX succeeds; the other 19 read the holder's id and attach to that job. If the
+ * lock ever fails, the unique index still rejects a second active row and the loser attaches.
  */
 export const planGeneration = async (
   ctx: Ctx,
@@ -233,15 +336,18 @@ export const planGeneration = async (
   if (opts.dryRun)
     return { action: 'generating', available, needed: gap.needed, target: gap.target, dryRun: true };
 
+  // step 5: id first, so the lock value points at the job we are about to insert
   const jobId = newId();
   const locked = await redis.set(lockKey(bucket), jobId, 'PX', LOCK_TTL_MS, 'NX');
   if (locked !== 'OK') {
+    // step 6: another request holds the lock; attach to its job instead of starting a second one
     const holder = await redis.get(lockKey(bucket));
     const job = holder ? await waitForJob(holder) : await repo.findActiveJob(bucket);
     if (job || holder) return attach(job, job?.id ?? holder!, available, gap.needed);
     throw conflict('Another request is starting a job for these questions; please try again');
   }
 
+  // step 7: insert; null means the unique index rejected it (another active job exists)
   const job = await repo.insertJobIfFree({
     id: jobId,
     tenantId: ctx.tenantId,
@@ -289,7 +395,14 @@ export const getJob = async (_ctx: Ctx, id: string): Promise<GenerationJobDto> =
   return toJobDto(job);
 };
 
-/** POST /generation/jobs/:id/cancel: owner or admin; queued, running or paused jobs only. */
+/**
+ * POST /generation/jobs/:id/cancel: owner or admin; queued, running or paused jobs only.
+ * Throws 404 (no job), 403 (not owner/admin), 409 (already finished).
+ * The status change is conditional (transitionJob), so a job that finishes at the same moment
+ * is not overwritten. Then: release the bucket lock, clear the pool cache, audit, and publish
+ * the new state so SSE listeners see `cancelled`. The worker notices the cancel before its next
+ * batch; questions already saved are kept.
+ */
 export const cancelJob = async (ctx: Ctx, id: string): Promise<GenerationJobDto> => {
   const job = await repo.findJob(id);
   if (!job) throw notFound('Generation job not found');
@@ -311,12 +424,19 @@ export const cancelJob = async (ctx: Ctx, id: string): Promise<GenerationJobDto>
   return after;
 };
 
+/** True when the job has finished for good (completed, partially_completed, failed, cancelled). */
 export const isTerminal = (status: string) => (TERMINAL_STATUSES as readonly string[]).includes(status);
 
 // ================================================================ admin: usage + settings
+/** One day in milliseconds (default report window is the last 30 days). */
 const DAY_MS = 24 * 3600 * 1000;
 
-/** GET /admin/ai-usage (US-2.6): admins see everyone; teachers (ai_usage_own) see themselves. */
+/**
+ * GET /admin/ai-usage (US-2.6): admins see everyone; teachers (ai_usage_own) see themselves.
+ * Throws 403 without either permission, validation error when from ≥ to.
+ * Costs are stored in micro-dollars and returned in USD. acceptanceRate = accepted / produced;
+ * verificationMismatchRate = flagged / accepted (null when the divisor is 0).
+ */
 export const getAiUsage = async (ctx: Ctx, q: AiUsageQuery): Promise<AiUsageReportDto> => {
   const all = can(ctx.role, 'admin.ai_usage_all');
   if (!all && !can(ctx.role, 'admin.ai_usage_own')) throw forbidden();

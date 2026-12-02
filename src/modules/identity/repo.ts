@@ -40,7 +40,11 @@ export const findUserNamesGlobal = async (ids: string[]) => {
   return new Map(rows.map((u) => [u.id, u.fullName]));
 };
 
-/** Emails of active users with a role, any tenant (system alerts only, e.g. AI budget). */
+/**
+ * Emails of active users with a role, any tenant (system alerts only, e.g. AI budget).
+ * No tenant filter on purpose, so never use it for tenant-facing features. Users without an
+ * email are dropped.
+ */
 export const findActiveEmailsByRole = async (role: Role) =>
   (await User.findAll({ where: { role, status: 'active' }, attributes: ['email'] }))
     .map((u) => u.email)

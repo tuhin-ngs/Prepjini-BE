@@ -59,12 +59,17 @@ export type ReportStatus = (typeof REPORT_STATUSES)[number];
 export const CONTENT_FORMATS = ['md_katex_v1'] as const;
 
 // ---------- AI generation (AI-plan §4 S0–S1 item 1) ----------
+// Keep these lists in sync with the CHECK constraints in the AI section of src/db/bootstrap.sql.
+
+/** Which AI backend made a call: gemini (real), fake (tests, no network), ollama (local dev). */
 export const AI_PROVIDERS = ['gemini', 'fake', 'ollama'] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
 
+/** Why an AI call was made (one row per call in ai_usage_ledger; used in the usage report). */
 export const AI_PURPOSES = ['generate', 'verify', 'embed'] as const;
 export type AiPurpose = (typeof AI_PURPOSES)[number];
 
+/** on_demand = a teacher/admin asked for questions; seed = admin pre-fills the bank (needs ai.seed). */
 export const GENERATION_JOB_KINDS = ['on_demand', 'seed'] as const;
 export type GenerationJobKind = (typeof GENERATION_JOB_KINDS)[number];
 
@@ -80,7 +85,10 @@ export const GENERATION_JOB_STATUSES = [
 ] as const;
 export type GenerationJobStatus = (typeof GENERATION_JOB_STATUSES)[number];
 
-/** Statuses that hold the "one active job per bucket" slot. */
+/**
+ * Statuses that hold the "one active job per bucket" slot. Must match the WHERE clause of the
+ * partial unique index one_active_job_per_bucket in bootstrap.sql.
+ */
 export const ACTIVE_JOB_STATUSES = ['queued', 'running', 'paused'] as const;
 
 /** Helper for SQL CHECK lists: `'a','b','c'` */
