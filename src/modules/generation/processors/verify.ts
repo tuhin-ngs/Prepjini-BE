@@ -7,6 +7,7 @@ import * as identity from '../../identity/service';
 import * as questionbank from '../../questionbank/service';
 import * as taxonomy from '../../taxonomy/service';
 import { createMeteredGenerator } from '../ledger';
+import { createPipelineTrace, describeModels, fmtUsd } from '../pipelineLog';
 import { getSettings } from '../settings';
 import { decideStatus, failedVerificationJson, verificationJson, type VerificationJson } from '../verify';
 
@@ -50,11 +51,21 @@ export const runVerification = async (questionId: string, opts: VerifyRunOptions
   if (!q || q.keyIndex < 0) return 'skipped';
   const s = await getSettings();
   const tenantId = q.ownerTenantId ?? (await identity.platformTenantId());
-  const { generator } = createMeteredGenerator(
+  const trace = createPipelineTrace('verification', questionId);
+  const { generator, totals } = createMeteredGenerator(
     { tenantId, userId: q.createdBy, jobId: null },
     { provider: opts.provider, fake: opts.fake, retry: opts.retry },
+    trace.enabled ? (a) => trace.ai(a) : undefined,
   );
   const sub = await taxonomy.getSubtopicContext(q.subtopicId);
+  if (trace.enabled) {
+    const m = describeModels(generator.provider);
+    trace.header([
+      `provider=${generator.provider}  verify=${m.verify}  embed=${m.embed}`,
+      `${sub.subject} › ${sub.chapter} › ${sub.topic} › ${sub.subtopic}`,
+      `language=${q.language}  grades=${sub.grades.join(',') || '-'}  lastAttempt=${opts.lastAttempt ? 'yes' : 'no'}`,
+    ]);
+  }
 
   let json: VerificationJson;
   let status: 'auto_verified' | 'needs_review';
@@ -65,6 +76,12 @@ export const runVerification = async (questionId: string, opts: VerifyRunOptions
       limit: 3,
       excludeId: q.id,
     });
+    trace.step(
+      'near-dup',
+      near.length
+        ? `⚑ ${near.length} similar question(s) (warning only): ${near.map((n) => `${n.id.slice(0, 8)}@${n.similarity.toFixed(3)}`).join(', ')}`
+        : 'none above threshold',
+    );
     const { result, usage } = await generator.verify({
       stem: q.stem,
       options: q.options,
@@ -77,15 +94,26 @@ export const runVerification = async (questionId: string, opts: VerifyRunOptions
     status = d.status;
   } catch (err) {
     const retryable = err instanceof AiError ? err.kind === 'transient' : true;
-    if (retryable && !opts.lastAttempt) throw err;
+    if (retryable && !opts.lastAttempt) {
+      trace.event('✗', `ERROR: ${(err as Error).message}; BullMQ will retry`);
+      trace.summary('retrying', [
+        `ai calls=${totals.calls} failed=${totals.failedCalls} cost=${fmtUsd(totals.costUsdMicros)}`,
+      ]);
+      throw err;
+    }
     logger.warn('[verification] failed; question goes to review', {
       questionId,
       error: (err as Error).message,
     });
+    trace.event('⚑', `verification failed (${(err as Error).message}) → needs_review`);
     json = failedVerificationJson(q.keyIndex, generator.provider, PROMPT_VERSION);
     status = 'needs_review';
   }
   await questionbank.setVerification(q.id, json as unknown as Record<string, unknown>, status);
+  trace.verdict('Q', q.stem, json, status);
+  trace.summary(status, [
+    `ai calls=${totals.calls} failed=${totals.failedCalls} cost=${fmtUsd(totals.costUsdMicros)}`,
+  ]);
   return status;
 };
 

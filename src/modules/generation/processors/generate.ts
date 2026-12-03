@@ -1,4 +1,5 @@
 import type { Job } from 'bullmq';
+import { env } from '../../../config/env';
 import { logger } from '../../../config/logger';
 import { getQueue, QUEUE_NAMES } from '../../../config/queue.config';
 import { contentHash, sanitizeMd } from '../../../content';
@@ -14,6 +15,7 @@ import { publishProgress } from '../events';
 import { createMeteredGenerator } from '../ledger';
 import { keyIndexOf, toBankItem } from '../mapper';
 import * as repo from '../repo';
+import { createPipelineTrace, describeModels, fmtCounts, fmtUsd } from '../pipelineLog';
 import { invalidatePoolCache, refreshLock, releaseLock, toJobDto, type Bucket } from '../service';
 import { getSettings } from '../settings';
 import { batchChecks, staticChecks } from '../staticChecks';
@@ -30,14 +32,29 @@ import { decideStatus, failedVerificationJson, verificationJson, type Verificati
  * re-verifies this job's questions still in `generated` (crash between insert and verify).
  */
 
-/** Questions asked from the model per batch (fewer for the last batch if fewer are missing). */
+/**
+ * Questions asked from the model per batch (fewer for the last batch if fewer are missing).
+ * Ollama uses OLLAMA_BATCH_SIZE instead (a laptop CPU needs minutes per question).
+ */
 const BATCH_SIZE = 10;
 /** Verification calls running at the same time (keeps provider rate limits happy). */
 const VERIFY_CONCURRENCY = 5;
 /** Saturation: stop after this many batches IN A ROW that each added too few new questions... */
 const SATURATION_BATCHES = 3;
-/** ...where "too few" means fewer than this many inserted. The bank likely has no room left. */
+/**
+ * ...where "too few" means fewer than this many inserted (for a 10-question batch; smaller
+ * batches scale it down, see minNewFor). The bank likely has no room left.
+ */
 const SATURATION_MIN_NEW = 3;
+/** "Too few" for a batch of `size`: 3 for 10, scaled down for small batches (at least 1). */
+export const minNewFor = (size: number) => Math.max(1, Math.min(SATURATION_MIN_NEW, Math.ceil(size * 0.3)));
+
+/**
+ * BullMQ job-lock duration for generation jobs (used by workers/registry.ts and to renew the
+ * lock before each batch). Minutes, not BullMQ's default 30s: a laptop sleep or long AI call
+ * must not make BullMQ think the job stalled and start a second run of it.
+ */
+export const GENERATION_LOCK_MS = 10 * 60_000;
 
 /** Test / script hooks. Normal worker runs pass nothing and use the configured provider. */
 export interface RunOptions {
@@ -46,6 +63,13 @@ export interface RunOptions {
   retry?: RetryOptions;
   /** Random source for the batch reshuffle (tests). */
   random?: () => number;
+  /** BullMQ attempt info, only for the pipeline trace header. */
+  attempt?: { n: number; of: number };
+  /**
+   * Renews the BullMQ job lock; false = this run no longer owns the job (its lock expired and
+   * another run took over). Checked before every batch so two runs never keep going together.
+   */
+  stillOwner?: () => Promise<boolean>;
 }
 
 /**
@@ -108,10 +132,16 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
   const s = await getSettings();
   const bucket: Bucket = { subtopicId: job.subtopicId, language: job.language, difficulty: job.difficulty };
   const ctx = systemCtx(job.tenantId, job.requestedBy);
+  // Human-readable console trace (GEN_PIPELINE_LOG); every AI attempt is printed via trace.ai.
+  const trace = createPipelineTrace('generation', jobId);
   const { generator, totals } = createMeteredGenerator(
     { tenantId: job.tenantId, userId: job.requestedBy, jobId },
     { provider: opts.provider, fake: opts.fake, retry: opts.retry },
+    trace.enabled ? (a) => trace.ai(a) : undefined,
   );
+  let batchNo = 0;
+  const batchSize = generator.provider === 'ollama' ? env.OLLAMA_BATCH_SIZE : BATCH_SIZE;
+  const minNew = minNewFor(batchSize);
   const genModel = () => generator.provider; // provider name for aiModel fallback
   // Running totals, starting from what earlier runs saved. baseCost = cost of earlier runs;
   // this run's cost (totals.costUsdMicros) is added on top when saving.
@@ -122,6 +152,15 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
     rejections: { ...(job.rejectionCounts ?? {}) } as Record<string, number>,
     baseCost: Number(job.costUsdMicros ?? 0),
   };
+
+  /** Boxed end-of-run summary for the trace (outcome + all counters + this run's AI usage). */
+  const traceSummary = (outcome: string, extra: string[] = []) =>
+    trace.summary(outcome, [
+      `target=${job.targetCount}  produced=${counters.produced}  accepted=${counters.accepted}  flagged=${counters.flagged}  batches(this run)=${batchNo}`,
+      `rejections: ${fmtCounts(counters.rejections)}`,
+      `ai (this run): calls=${totals.calls} failed=${totals.failedCalls} cost=${fmtUsd(totals.costUsdMicros)}  | job total cost=${fmtUsd(counters.baseCost + totals.costUsdMicros)}`,
+      ...extra,
+    ]);
 
   /**
    * Write the counters (+ any extra fields) to the job row, then publish the fresh row to the
@@ -165,6 +204,8 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
         resumeAt: resumeAt.toISOString(),
       });
     }
+    trace.event('⏸', `paused: daily AI budget reached, resumes at ${resumeAt.toISOString()}`);
+    traceSummary('paused');
     return 'paused';
   };
 
@@ -181,17 +222,30 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
   const sub = await taxonomy.getSubtopicContext(job.subtopicId);
   const grades = sub.grades;
 
+  if (trace.enabled) {
+    const m = describeModels(generator.provider);
+    trace.header([
+      `provider=${generator.provider}  gen=${m.gen}  verify=${m.verify}  embed=${m.embed}`,
+      `${sub.subject} › ${sub.chapter} › ${sub.topic} › ${sub.subtopic}`,
+      `language=${job.language}  difficulty=${job.difficulty}  grades=${grades.join(',') || '-'}  board=${sub.boards.join(',') || '-'}  exam=${sub.exams.join(',') || '-'}`,
+      `target=${job.targetCount}  start: accepted=${counters.accepted} flagged=${counters.flagged} produced=${counters.produced}` +
+        (opts.attempt ? `  attempt=${opts.attempt.n}/${opts.attempt.of}` : ''),
+      `batchSize=${batchSize}  verifyConcurrency=${VERIFY_CONCURRENCY}  dedupe>=${s.dedupeSimilarity}  minConfidence=${s.verifyMinConfidence}`,
+    ]);
+  }
+
   /**
    * Verify one item; never throws (a failed verification goes to human review).
    * The verifier solves the question independently: it gets stem + options but NOT the key.
    * decideStatus compares its answer and confidence with keyIndex → auto_verified or
    * needs_review. Returns { status, json } (json is stored in questions.verification).
    */
-  const verifyOne = async (stem: string, options: string[], keyIndex: number) => {
+  const verifyOne = async (stem: string, options: string[], keyIndex: number, label = '') => {
+    let out: { status: 'auto_verified' | 'needs_review'; json: VerificationJson };
     try {
       const { result, usage } = await generator.verify({ stem, options, language: job.language, grades });
       const d = decideStatus(result, keyIndex, s.verifyMinConfidence);
-      return {
+      out = {
         status: d.status,
         json: verificationJson(result, keyIndex, usage.model, PROMPT_VERSION, d.match),
       };
@@ -200,19 +254,28 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
         jobId,
         error: (err as Error).message,
       });
-      return {
+      trace.event('⚑', `${label} verification failed (${(err as Error).message}) → needs_review`);
+      out = {
         status: 'needs_review' as const,
         json: failedVerificationJson(keyIndex, generator.provider, PROMPT_VERSION),
       };
     }
+    trace.verdict(label, stem, out.json, out.status); // live, as each verification finishes
+    return out;
   };
 
   // ---- 4. resume: questions inserted by a previous run but never verified
   // (the earlier run crashed between insertGeneratedBatch and setVerification)
-  for (const id of await questionbank.listByJob(jobId, 'generated')) {
+  const leftovers = await questionbank.listByJob(jobId, 'generated');
+  if (leftovers.length)
+    trace.event(
+      '↻',
+      `recovery: re-verifying ${leftovers.length} question(s) saved by an earlier run but never verified`,
+    );
+  for (const id of leftovers) {
     const q = await questionbank.getForVerification(id);
     if (!q) continue;
-    const v = await verifyOne(q.stem, q.options, q.keyIndex);
+    const v = await verifyOne(q.stem, q.options, q.keyIndex, 'R');
     await questionbank.setVerification(id, v.json as unknown as Record<string, unknown>, v.status);
   }
   // Rebuild accepted/flagged from the questions actually saved for this job. The job row's
@@ -234,15 +297,34 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
   while (counters.accepted < job.targetCount) {
     // cancel check before every batch (cancelJob only changes the row; the worker sees it here)
     const now = await repo.findJob(jobId);
-    if (!now || now.status === 'cancelled') return 'cancelled';
+    if (!now || now.status === 'cancelled') {
+      trace.event('⏹', 'cancelled by user; stopping before the next batch (saved questions are kept)');
+      traceSummary('cancelled');
+      return 'cancelled';
+    }
     if (await isBudgetExhausted(s)) return pause();
+    if (opts.stillOwner && !(await opts.stillOwner())) {
+      // our BullMQ lock expired (laptop sleep / freeze) and another run now owns this job;
+      // stop without touching the job row, the other run carries on from the saved counters
+      logger.warn('[generation] lost the job lock; another run took over, stopping this one', { jobId });
+      trace.event('⏹', 'lost the BullMQ job lock (sleep/freeze?); another run took over, stopping this one');
+      traceSummary('handed over');
+      return 'skipped';
+    }
 
-    // ask for at most BATCH_SIZE, never more than still missing; up to 30 existing stems are
+    // ask for at most batchSize, never more than still missing; up to 30 existing stems are
     // sent to the model as "do not repeat these"
-    const want = Math.min(BATCH_SIZE, job.targetCount - counters.accepted);
+    const want = Math.min(batchSize, job.targetCount - counters.accepted);
     const avoidStems = await questionbank.listStemsForAvoid(bucket, 30);
+    batchNo++;
+    trace.batchStart(batchNo, want, counters.accepted, job.targetCount);
+    trace.step(
+      'generate',
+      `asking ${generator.provider} for ${want} question(s) (avoid list: ${avoidStems.length} stems)`,
+    );
 
     let inserted = 0;
+    const stopWaiting = trace.waiting('model to write the batch');
     try {
       // 0. generate; the generator validates the model's JSON (zod) and reports how many
       //    items it had to drop as `rejected` (counted under 'schema')
@@ -259,46 +341,81 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
         difficulty: job.difficulty as 1 | 2 | 3,
         count: want,
         avoidStems,
+        // streaming providers (Ollama) report live token counts; that replaces the heartbeat
+        onProgress: trace.enabled
+          ? (p) => {
+              stopWaiting();
+              trace.progress(p.tokens, p.thinkingTokens, p.elapsedMs);
+            }
+          : undefined,
       });
+      stopWaiting();
+      trace.step('generate', `${gen.items.length} valid item(s), ${gen.rejected} dropped by schema check`);
       counters.produced += gen.items.length + gen.rejected;
       bump(counters.rejections, 'schema', gen.rejected);
       const model = gen.usage.model || genModel();
 
       // 1. map each item to the bank shape, run static checks (per item; a failure is counted
       //    under its first rule), then the batch rule (may reshuffle option positions)
+      // Trace bookkeeping: label "Qi/N" per generated item, kept parallel to passed/unique/kept.
+      const total = gen.items.length;
       const passed: GeneratedItem[] = [];
-      for (const q of gen.items) {
+      const passedLabels: string[] = [];
+      for (const [i, q] of gen.items.entries()) {
         const item = toBankItem(q, bucket, model);
         const check = staticChecks(item, s.bannedPhrases);
-        if (check.ok) passed.push(item);
-        else bump(counters.rejections, check.errors[0]!.rule);
+        const label = `Q${i + 1}/${total}`;
+        if (check.ok) {
+          passed.push(item);
+          passedLabels.push(label);
+        } else {
+          bump(counters.rejections, check.errors[0]!.rule);
+          trace.question(label, item.stem, `static ✗ ${check.errors.map((e) => e.rule).join(',')}`);
+        }
       }
-      const shuffled = batchChecks(passed, opts.random).items;
+      const batch = batchChecks(passed, opts.random);
+      const shuffled = batch.items; // same order as passed
+      trace.step(
+        'static',
+        `${passed.length} passed, ${total - passed.length} rejected` +
+          (batch.reshuffled
+            ? `  (options reshuffled: correct option was the longest in ${Math.round(batch.longestCorrectShare * 100)}%)`
+            : ''),
+      );
 
       // 2. exact duplicates (same hash as insertGeneratedBatch computes), before paying for AI
       //    The text is sanitized with sanitizeMd first, exactly like the insert does; otherwise
       //    the hashes would differ and duplicates would slip through to the insert.
       //    Checked against this job's earlier items (jobHashes) and the bank (findByHash).
       const unique: GeneratedItem[] = [];
-      for (const item of shuffled) {
+      const uniqueLabels: string[] = [];
+      for (const [i, item] of shuffled.entries()) {
         const hash = contentHash(
           sanitizeMd(item.stem),
           item.options.map((o) => sanitizeMd(o.content)),
         );
-        if (jobHashes.has(hash) || (await questionbank.findByHash(hash))) {
+        const inJob = jobHashes.has(hash);
+        if (inJob || (await questionbank.findByHash(hash))) {
           bump(counters.rejections, 'exact_dup');
+          trace.question(
+            passedLabels[i]!,
+            item.stem,
+            `static ✓  dup ✗ exact_dup (${inJob ? 'this job' : 'bank'})`,
+          );
           continue;
         }
         jobHashes.add(hash);
         unique.push(item);
+        uniqueLabels.push(passedLabels[i]!);
       }
+      trace.step('exact-dup', `${unique.length} unique, ${shuffled.length - unique.length} duplicate(s)`);
 
       // 3. near duplicates: one embed call, then the bank and this job's earlier items
       //    One embed call for the whole batch (cheaper than one per item). An item is a near
       //    duplicate when cosine similarity ≥ dedupeSimilarity with an item kept earlier in this
       //    job (checked first, in memory) or with a live bank question in the same subtopic +
       //    language (DB query, skipped if the job check already matched).
-      const kept: { item: GeneratedItem; vector: number[] }[] = [];
+      const kept: { item: GeneratedItem; vector: number[]; label: string }[] = [];
       if (unique.length) {
         const { vectors } = await generator.embed(
           unique.map((it) =>
@@ -310,26 +427,46 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
         );
         for (const [i, item] of unique.entries()) {
           const v = vectors[i]!;
-          const nearJob = jobVectors.some((w) => cosine(v, w) >= s.dedupeSimilarity);
+          const label = uniqueLabels[i]!;
+          const jobSim = jobVectors.reduce((best, w) => Math.max(best, cosine(v, w)), 0);
+          const nearJob = jobSim >= s.dedupeSimilarity;
           const nearBank = nearJob
             ? []
             : await questionbank.findNearDuplicates(bucket, v, s.dedupeSimilarity);
           if (nearJob || nearBank.length) {
             bump(counters.rejections, 'near_dup');
+            const sim = nearJob ? jobSim : nearBank[0]!.similarity;
+            trace.question(
+              label,
+              item.stem,
+              `static ✓  dup ✓  near-dup ✗ (sim ${sim.toFixed(3)} with ${nearJob ? 'this job' : 'bank'})`,
+            );
             continue;
           }
           jobVectors.push(v);
-          kept.push({ item, vector: v });
+          kept.push({ item, vector: v, label });
+          trace.question(
+            label,
+            item.stem,
+            `static ✓  dup ✓  near-dup ✓ (max in-job sim ${jobSim.toFixed(3)})  → verify`,
+          );
         }
+        trace.step('near-dup', `${kept.length} kept, ${unique.length - kept.length} near-duplicate(s)`);
       }
 
       // 4. independent solve (never sees the key), 5 at a time
       //    Verification happens BEFORE the insert; verdicts[i] belongs to kept[i].
-      const verdicts = await mapLimit(kept, VERIFY_CONCURRENCY, ({ item }) =>
+      if (kept.length)
+        trace.step(
+          'verify',
+          `solving ${kept.length} question(s) independently, ${VERIFY_CONCURRENCY} at a time`,
+        );
+      const verdicts = await mapLimit(kept, VERIFY_CONCURRENCY, ({ item, label }) =>
         verifyOne(
           item.stem,
           item.options.map((o) => o.content),
           keyIndexOf(item),
+          label,
         ),
       );
 
@@ -345,29 +482,55 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
           kept.map((k) => k.item),
         );
         bump(counters.rejections, 'exact_dup', res.skippedDuplicates.length);
+        let auto = 0;
         for (const { index, id } of res.inserted) {
           await questionbank.setEmbedding(id, kept[index]!.vector);
           const v = verdicts[index]! as { status: 'auto_verified' | 'needs_review'; json: VerificationJson };
           await questionbank.setVerification(id, v.json as unknown as Record<string, unknown>, v.status);
           if (v.status === 'needs_review') counters.flagged++;
+          else auto++;
+          trace.question(
+            kept[index]!.label,
+            kept[index]!.item.stem,
+            `saved id=${id.slice(0, 8)} → ${v.status}`,
+          );
         }
         inserted = res.inserted.length;
         counters.accepted += inserted;
+        trace.step(
+          'insert',
+          `${inserted} saved, ${res.skippedDuplicates.length} skipped as duplicate at insert  | auto_verified=${auto} needs_review=${inserted - auto}`,
+        );
       }
     } catch (err) {
+      stopWaiting();
       // Only a provider SAFETY block is handled here: the whole batch is lost, counted once as
       // 'blocked', and the loop goes on (it also counts toward saturation, inserted = 0).
       // Any other error is rethrown → generationProcessor decides retry or fail.
-      if (!(err instanceof AiError && err.kind === 'blocked')) throw err;
+      if (!(err instanceof AiError && err.kind === 'blocked')) {
+        trace.event('✗', `ERROR in batch ${batchNo}: ${(err as Error).message}`);
+        traceSummary('error', [`error: ${(err as Error).message}`]);
+        throw err;
+      }
       bump(counters.rejections, 'blocked'); // safety block: count it, carry on
+      trace.event('✗', 'batch blocked by the provider safety filter; whole batch dropped');
     }
 
     // after every batch: commit counters (so a crash/retry resumes from here), keep the bucket
     // lock alive, and update the saturation streak (reset by any batch with ≥ 3 new questions)
     await save();
     await refreshLock(bucket, jobId);
-    lowStreak = inserted < SATURATION_MIN_NEW ? lowStreak + 1 : 0;
-    if (lowStreak >= SATURATION_BATCHES) break; // bank saturation
+    lowStreak = inserted < minNew ? lowStreak + 1 : 0;
+    trace.batchEnd(
+      `+${inserted} saved, accepted ${counters.accepted}/${job.targetCount}, flagged ${counters.flagged}  | cost so far ${fmtUsd(counters.baseCost + totals.costUsdMicros)}  | low-yield streak ${lowStreak}/${SATURATION_BATCHES}`,
+    );
+    if (lowStreak >= SATURATION_BATCHES) {
+      trace.event(
+        '⏹',
+        `saturation: ${SATURATION_BATCHES} batches in a row added < ${minNew} new questions; the bank looks full for this bucket`,
+      );
+      break; // bank saturation
+    }
   }
 
   // ---- 6. finish: conditional on `running`, so a cancel that just happened is not overwritten
@@ -376,6 +539,7 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
   await save();
   await releaseLock(bucket, jobId);
   await invalidatePoolCache(bucket);
+  traceSummary(outcome);
   return outcome;
 };
 
@@ -410,10 +574,15 @@ export const failJob = async (jobId: string, message: string) => {
  * - otherwise rethrow → BullMQ schedules the next attempt with its backoff.
  * Returns the run's Outcome, or 'failed' after failJob.
  */
-export const generationProcessor = async (bj: Job<{ jobId: string }>) => {
+export const generationProcessor = async (bj: Job<{ jobId: string }>, token?: string) => {
   const { jobId } = bj.data;
   try {
-    return await runGenerationJob(jobId);
+    return await runGenerationJob(jobId, {
+      attempt: { n: bj.attemptsMade + 1, of: bj.opts.attempts ?? 1 },
+      stillOwner: token
+        ? async () => (await bj.extendLock(token, GENERATION_LOCK_MS).catch(() => 0)) === 1
+        : undefined,
+    });
   } catch (err) {
     const fatal = err instanceof AiError && err.kind === 'fatal';
     const last = fatal || bj.attemptsMade + 1 >= (bj.opts.attempts ?? 1);

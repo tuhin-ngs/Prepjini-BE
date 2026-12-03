@@ -147,6 +147,41 @@ const schema = z.object({
   OLLAMA_EMBED_MODEL: z.string().default('embeddinggemma'),
   /** true = qwen3 "thinks" before answering (slower on CPU, checks better); false (default) = faster. */
   OLLAMA_VERIFY_THINK: bool(false),
+  /**
+   * Replies are streamed; a request fails only when Ollama sends NOTHING for this long (ms).
+   * Covers model load + prompt reading on a slow CPU. A slow-but-working model never times out.
+   */
+  OLLAMA_IDLE_TIMEOUT_MS: z.coerce.number().int().min(5_000).default(120_000),
+  /** Hard cap for one request (ms), even while tokens keep coming. Default 30 minutes. */
+  OLLAMA_MAX_REQUEST_MS: z.coerce.number().int().min(10_000).default(1_800_000),
+  /** Context window (prompt + reply tokens) asked from Ollama. Its own default on CPU is 4096. */
+  OLLAMA_NUM_CTX: z.coerce.number().int().min(2048).default(8192),
+  /** Questions per generate call with Ollama (1–10). Smaller = each call finishes sooner on CPU. */
+  OLLAMA_BATCH_SIZE: z.coerce.number().int().min(1).max(10).default(5),
+  /**
+   * Windows only: stop the laptop from idle-sleeping while the worker runs AI jobs
+   * (src/shared/keepAwake.ts). Empty = on when AI_PROVIDER=ollama outside production.
+   */
+  WORKER_KEEP_AWAKE: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z
+      .enum(['true', 'false', '1', '0'])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === 'true' || v === '1')),
+  ),
+
+  /**
+   * Human-readable pipeline trace of generation/verification jobs in the worker console and
+   * logs/pipeline.log (src/modules/generation/pipelineLog.ts). Empty = on in development,
+   * off everywhere else. Always off in test.
+   */
+  GEN_PIPELINE_LOG: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z
+      .enum(['true', 'false', '1', '0'])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === 'true' || v === '1')),
+  ),
 
   // Later sprints
   ATTEMPT_SEED_SECRET: z.string().optional(),
@@ -172,4 +207,11 @@ if (parsed.data.NODE_ENV === 'production' && parsed.data.AI_PROVIDER === 'ollama
 export const env = parsed.data;
 export const isProd = env.NODE_ENV === 'production';
 export const isTest = env.NODE_ENV === 'test';
+/** Keep Windows awake during AI jobs? (WORKER_KEEP_AWAKE; never in test or off Windows). */
+export const keepAwakeEnabled =
+  !isTest &&
+  process.platform === 'win32' &&
+  (env.WORKER_KEEP_AWAKE ?? (env.AI_PROVIDER === 'ollama' && !isProd));
+/** Worker pipeline trace on? (GEN_PIPELINE_LOG, default: development only; never in test). */
+export const pipelineLogEnabled = !isTest && (env.GEN_PIPELINE_LOG ?? env.NODE_ENV === 'development');
 export type Env = typeof env;
