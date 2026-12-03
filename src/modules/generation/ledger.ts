@@ -33,7 +33,7 @@ export interface LedgerContext {
  *
  * The observer waits for the DB insert to finish before it returns.
  */
-export const createLedgerObserver = (ctx: LedgerContext) => {
+export const createLedgerObserver = (ctx: LedgerContext, onAttempt?: AttemptObserver) => {
   const totals = { costUsdMicros: 0, calls: 0, failedCalls: 0 };
   const observer: AttemptObserver = async (a) => {
     // Price this attempt from its token counts and MODEL_PRICING (result in micro-USD).
@@ -53,6 +53,8 @@ export const createLedgerObserver = (ctx: LedgerContext) => {
       latencyMs: a.latencyMs,
       success: a.success,
     });
+    // Optional extra listener (the worker pipeline trace prints one line per attempt).
+    await onAttempt?.(a);
   };
   return { observer, totals };
 };
@@ -62,12 +64,14 @@ export const createLedgerObserver = (ctx: LedgerContext) => {
  *
  * @param ctx  Who the calls are charged to.
  * @param opts Normal createGenerator() options, except `observer` (we supply our own).
+ * @param onAttempt Optional: also called for every attempt, after its ledger row is written.
  * @returns `{ generator, totals }` — use `generator` for AI calls and read `totals` for the cost so far.
  */
 export const createMeteredGenerator = (
   ctx: LedgerContext,
   opts: Omit<CreateGeneratorOptions, 'observer'> = {},
+  onAttempt?: AttemptObserver,
 ) => {
-  const { observer, totals } = createLedgerObserver(ctx);
+  const { observer, totals } = createLedgerObserver(ctx, onAttempt);
   return { generator: createGenerator({ ...opts, observer }), totals };
 };

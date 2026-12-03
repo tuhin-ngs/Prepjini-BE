@@ -159,6 +159,19 @@ const schema = z.object({
   /** Questions per generate call with Ollama (1–10). Smaller = each call finishes sooner on CPU. */
   OLLAMA_BATCH_SIZE: z.coerce.number().int().min(1).max(10).default(5),
 
+  /**
+   * Human-readable pipeline trace of generation/verification jobs in the worker console and
+   * logs/pipeline.log (src/modules/generation/pipelineLog.ts). Empty = on in development,
+   * off everywhere else. Always off in test.
+   */
+  GEN_PIPELINE_LOG: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z
+      .enum(['true', 'false', '1', '0'])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === 'true' || v === '1')),
+  ),
+
   // Later sprints
   ATTEMPT_SEED_SECRET: z.string().optional(),
   AUTOSAVE_FLUSH_MS: z.coerce.number().int().default(5000),
@@ -183,4 +196,6 @@ if (parsed.data.NODE_ENV === 'production' && parsed.data.AI_PROVIDER === 'ollama
 export const env = parsed.data;
 export const isProd = env.NODE_ENV === 'production';
 export const isTest = env.NODE_ENV === 'test';
+/** Worker pipeline trace on? (GEN_PIPELINE_LOG, default: development only; never in test). */
+export const pipelineLogEnabled = !isTest && (env.GEN_PIPELINE_LOG ?? env.NODE_ENV === 'development');
 export type Env = typeof env;
