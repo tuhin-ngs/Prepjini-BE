@@ -90,6 +90,12 @@ docker ps          # prepjini-redis … 0.0.0.0:6379->6379
 
 `REDIS_PORT=6379` in `.env` must match. Tests use Redis DB 15 on the same server and wipe it.
 
+Use `redis:7-alpine`, not `redis:alpine`: the bare `alpine` tag follows the newest Redis (it is
+already on 8.x), while `7-alpine` keeps everyone on Redis 7. If your LearnJini Redis is also on
+6379, only one of them can run at a time; recreate LearnJini's with `-p 6380:6379` and set
+`REDIS_PORT=6380` in LearnJini's `.env`. Recreating a container wipes its data (cache and
+pending jobs), which is fine in dev.
+
 ---
 
 ## 4. Databases and env files

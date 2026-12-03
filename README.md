@@ -63,7 +63,7 @@ Without a worker, set `AI_VERIFY_INLINE=true` so authored questions are verified
    ```
    "C:\Program Files\PostgreSQL\17\bin\psql.exe" -U postgres -p 5432 -c "CREATE DATABASE prepjini_dev" -c "CREATE DATABASE prepjini_test"
    ```
-3. **Redis:** start Docker Desktop, then run `docker run -d --name prepjini-redis -p 6379:6379 --restart unless-stopped redis:7`
+3. **Redis:** start Docker Desktop, then run `docker run -d --name prepjini-redis -p 6379:6379 --restart unless-stopped redis:7-alpine` (Redis 7 pinned on the small Alpine base, about 58 MB). If LearnJini's Redis also uses 6379, move it to 6380 so both can run together.
 4. **Config:** run `cp .env.example .env`. Fill in `DB_PASSWORD` and `JWT_SECRET` (the generate command is in the file), plus `SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD`. For integration tests, `cp .env.test.example .env.test` as well.
 5. Run `npm install`, then `npm run seed`, then `npm run dev`. Use a second terminal for `npm run worker`.
 
