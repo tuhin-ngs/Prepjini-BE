@@ -38,6 +38,21 @@ export interface GenerationSpec {
   count: number;
   /** Up to 30 existing stems in this bucket, shown to the model so it avoids writing duplicates. */
   avoidStems: string[];
+  /**
+   * Optional live progress while the model writes (only streaming providers call it, e.g. Ollama;
+   * at most every few seconds). Not part of the prompt.
+   */
+  onProgress?: (p: GenerationProgress) => void;
+}
+
+/** Live progress of one streaming generate call. */
+export interface GenerationProgress {
+  /** Answer tokens received so far. */
+  tokens: number;
+  /** Hidden "thinking" tokens received so far (thinking models only). */
+  thinkingTokens: number;
+  /** Time since the request was sent, in ms. */
+  elapsedMs: number;
 }
 
 /** One question as written by the model, after it passed schema validation (spec Appendix B.1). */

@@ -147,6 +147,17 @@ const schema = z.object({
   OLLAMA_EMBED_MODEL: z.string().default('embeddinggemma'),
   /** true = qwen3 "thinks" before answering (slower on CPU, checks better); false (default) = faster. */
   OLLAMA_VERIFY_THINK: bool(false),
+  /**
+   * Replies are streamed; a request fails only when Ollama sends NOTHING for this long (ms).
+   * Covers model load + prompt reading on a slow CPU. A slow-but-working model never times out.
+   */
+  OLLAMA_IDLE_TIMEOUT_MS: z.coerce.number().int().min(5_000).default(120_000),
+  /** Hard cap for one request (ms), even while tokens keep coming. Default 30 minutes. */
+  OLLAMA_MAX_REQUEST_MS: z.coerce.number().int().min(10_000).default(1_800_000),
+  /** Context window (prompt + reply tokens) asked from Ollama. Its own default on CPU is 4096. */
+  OLLAMA_NUM_CTX: z.coerce.number().int().min(2048).default(8192),
+  /** Questions per generate call with Ollama (1–10). Smaller = each call finishes sooner on CPU. */
+  OLLAMA_BATCH_SIZE: z.coerce.number().int().min(1).max(10).default(5),
 
   // Later sprints
   ATTEMPT_SEED_SECRET: z.string().optional(),

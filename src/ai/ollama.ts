@@ -6,7 +6,7 @@ import { fakeEmbed } from './embedding';
 import { AiError, kindForStatus } from './errors';
 import type { RetryOptions } from './retry';
 import { generationJsonSchema, verificationJsonSchema } from './schemas';
-import type { AttemptObserver, GenerationSpec, VerifyInput } from './types';
+import type { AttemptObserver, GenerationProgress, GenerationSpec, VerifyInput } from './types';
 
 /**
  * Local models through Ollama (AI_PROVIDER=ollama), for offline dev runs only: the env loader
@@ -19,18 +19,150 @@ import type { AttemptObserver, GenerationSpec, VerifyInput } from './types';
  * it only makes the raw calls; BaseGenerator does prompts, validation, retries and metering.
  * Local models are free, so these calls cost 0 in the ledger (no MODEL_PRICING entry).
  */
-/** Per-request timeout in milliseconds (3 minutes). */
-const TIMEOUT_MS = 180_000; // CPU inference is slow
+/** How often (at most) onProgress is called while a reply streams in. */
+const PROGRESS_EVERY_MS = 10_000;
+/** Ollama keeps the model in memory this long after a call, so batches don't reload it. */
+const KEEP_ALIVE = '30m';
+/**
+ * Transient retries for Ollama calls. Local: a timeout means the machine is too slow/busy, and
+ * repeating the identical request rarely helps, so retry once (BullMQ still retries the job).
+ */
+const OLLAMA_TRANSIENT_RETRIES = 1;
 
-/** The parts of Ollama's /api/chat response we use. */
-interface ChatResponse {
-  /** The model's reply; `content` holds the JSON text. */
-  message?: { content?: string };
-  /** Prompt (input) token count. */
+/** One line of Ollama's streamed /api/chat response (NDJSON); the last one has done=true + counts. */
+interface ChatChunk {
+  /** A piece of the reply (`content`) and/or of the hidden reasoning (`thinking`). */
+  message?: { content?: string; thinking?: string };
+  /** true on the final line. */
+  done?: boolean;
+  /** Prompt (input) token count (final line). */
   prompt_eval_count?: number;
-  /** Generated (output) token count. */
+  /** Generated (output) token count (final line). */
   eval_count?: number;
+  /** Error reported by Ollama in the middle of a stream. */
+  error?: string;
 }
+
+/** Why a streamed request was aborted by us. */
+type AbortReason = 'idle' | 'max';
+
+/** A tick gap longer than this means the process was suspended (laptop sleep, debugger, freeze). */
+const SUSPEND_GAP_MS = 10_000;
+
+/**
+ * Sleep-aware request timer. Ticks every second (faster for tiny test timeouts) and calls
+ * `onAbort` when:
+ * - 'idle': no `touch()` for `idleMs` of AWAKE time;
+ * - 'max':  the request has been running for `maxMs` of AWAKE time.
+ * When two ticks are more than SUSPEND_GAP_MS apart, the process was suspended (e.g. the
+ * laptop slept; Ollama was frozen too): that gap is not counted and the idle window restarts,
+ * so a reply that resumes after wake is not thrown away.
+ */
+export const createWatchdog = (opts: {
+  idleMs: number;
+  maxMs: number;
+  onAbort: (reason: AbortReason) => void;
+}) => {
+  const tickMs = Math.min(1000, Math.max(10, Math.floor(opts.idleMs / 5)));
+  let lastTick = Date.now();
+  let lastData = lastTick;
+  let awakeMs = 0;
+  let suspendedMs = 0;
+  const timer = setInterval(() => {
+    const now = Date.now();
+    const gap = now - lastTick;
+    lastTick = now;
+    if (gap > SUSPEND_GAP_MS) {
+      suspendedMs += gap;
+      lastData = now; // restart the idle window after a suspend
+      return;
+    }
+    awakeMs += gap;
+    if (now - lastData > opts.idleMs) {
+      clearInterval(timer);
+      opts.onAbort('idle');
+    } else if (awakeMs > opts.maxMs) {
+      clearInterval(timer);
+      opts.onAbort('max');
+    }
+  }, tickMs);
+  timer.unref?.();
+  return {
+    /** Data arrived: restart the idle window. */
+    touch: () => {
+      lastData = Date.now();
+    },
+    /** Stop the timer (request finished or failed). */
+    stop: () => clearInterval(timer),
+    /** Total time spent suspended so far (for logs). */
+    suspendedMs: () => suspendedMs,
+  };
+};
+
+/**
+ * Turn a fetch / stream failure into an AiError with an honest message.
+ * - we aborted (idle / max timer) → transient "stopped responding" / "took longer than";
+ * - anything else before a response (ECONNREFUSED, DNS) → transient "not reachable";
+ * - anything else while reading → transient "connection lost".
+ */
+const streamError = (err: unknown, reason: AbortReason | null, phase: 'connect' | 'read') => {
+  if (reason === 'idle')
+    return new AiError(
+      'transient',
+      `Ollama sent nothing for ${Math.round(env.OLLAMA_IDLE_TIMEOUT_MS / 1000)}s (model stuck, still loading, or the machine is overloaded)`,
+    );
+  if (reason === 'max')
+    return new AiError(
+      'transient',
+      `Ollama took longer than ${Math.round(env.OLLAMA_MAX_REQUEST_MS / 60_000)} min for one request (OLLAMA_MAX_REQUEST_MS); try a smaller OLLAMA_BATCH_SIZE`,
+    );
+  if (err instanceof AiError) return err;
+  const e = err as Error & { cause?: { code?: string } };
+  const why = e.cause?.code ?? e.name;
+  return phase === 'connect'
+    ? new AiError(
+        'transient',
+        `Ollama is not reachable at ${env.OLLAMA_URL} (${why}); is "ollama serve" running?`,
+      )
+    : new AiError('transient', `Connection to Ollama was lost mid-reply (${why})`);
+};
+
+/**
+ * Read an NDJSON body line by line. `onLine` gets each parsed line; `onData` runs on every
+ * received chunk (used to reset the idle timer).
+ */
+export const readNdjson = async (
+  body: ReadableStream<Uint8Array>,
+  onLine: (chunk: ChatChunk) => void,
+  onData: () => void = () => {},
+) => {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  const flush = (line: string) => {
+    const t = line.trim();
+    if (!t) return;
+    let parsed: ChatChunk;
+    try {
+      parsed = JSON.parse(t) as ChatChunk;
+    } catch {
+      throw new AiError('transient', `Ollama sent an unreadable stream line: ${t.slice(0, 80)}`);
+    }
+    onLine(parsed);
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    onData();
+    buf += decoder.decode(value, { stream: true });
+    let nl: number;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      flush(buf.slice(0, nl));
+      buf = buf.slice(nl + 1);
+    }
+  }
+  flush(buf + decoder.decode());
+};
 /** The parts of Ollama's /api/embed response we use. */
 interface EmbedResponse {
   /** One vector per input text, in input order. */
@@ -51,7 +183,7 @@ export class OllamaGenerator extends BaseGenerator {
   private warned = false;
 
   constructor(observer?: AttemptObserver, retry?: RetryOptions) {
-    super(observer, retry);
+    super(observer, { transientRetries: OLLAMA_TRANSIENT_RETRIES, ...retry });
   }
 
   /**
@@ -65,71 +197,141 @@ export class OllamaGenerator extends BaseGenerator {
   }
 
   /**
-   * POST JSON to the Ollama server and return the parsed JSON body.
+   * POST JSON to the Ollama server, guarded by a sleep-aware watchdog (createWatchdog):
+   * - idle: aborts when nothing has arrived for OLLAMA_IDLE_TIMEOUT_MS (reset by `touch()`);
+   * - max:  aborts after OLLAMA_MAX_REQUEST_MS no matter what.
+   * Time the laptop spends asleep counts for neither.
+   * Returns the response plus `touch` / `reason` / `done` helpers for the caller's read loop.
    * Errors are mapped to AiError:
-   * - server not reachable / timed out → 'transient' (it may be starting up);
+   * - not reachable / our timers → 'transient' (see streamError);
    * - 404 → 'fatal' with a hint to `ollama pull` the model (callEmbed uses this status to
    *   switch to the fallback);
    * - any other non-2xx → kind by status (5xx/429 transient, other 4xx fatal).
    * Only the first 200 characters of the error body are kept, to keep logs short.
    */
-  private async post<T>(path: string, body: unknown): Promise<T> {
+  private async open(path: string, body: unknown) {
+    const ctrl = new AbortController();
+    let reason: AbortReason | null = null;
+    const abort = (r: AbortReason) => {
+      reason = r;
+      ctrl.abort();
+    };
+    const dog = createWatchdog({
+      idleMs: env.OLLAMA_IDLE_TIMEOUT_MS,
+      maxMs: env.OLLAMA_MAX_REQUEST_MS,
+      onAbort: abort,
+    });
+    const touch = dog.touch;
+    const done = dog.stop;
     let res: Response;
     try {
       res = await fetch(`${env.OLLAMA_URL}${path}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal: ctrl.signal,
       });
     } catch (err) {
-      throw new AiError('transient', `Ollama is not reachable at ${env.OLLAMA_URL} (${(err as Error).name})`);
+      done();
+      throw streamError(err, reason, 'connect');
     }
+    touch(); // headers arrived
     if (!res.ok) {
       const detail = (await res.text().catch(() => '')).slice(0, 200);
+      done();
       if (res.status === 404)
         throw new AiError('fatal', `Ollama model not found (run "ollama pull …"): ${detail}`, 404);
       throw new AiError(kindForStatus(res.status), `Ollama error ${res.status}: ${detail}`, res.status);
     }
-    return (await res.json()) as T;
+    return { res, touch, done, reason: () => reason };
+  }
+
+  /** Non-streaming POST (embeddings): same timers, whole JSON body. */
+  private async post<T>(path: string, body: unknown): Promise<T> {
+    const r = await this.open(path, body);
+    try {
+      return (await r.res.json()) as T;
+    } catch (err) {
+      throw streamError(err, r.reason(), 'read');
+    } finally {
+      r.done();
+    }
   }
 
   /**
-   * One non-streaming chat request, shared by generate and verify.
+   * One STREAMED chat request, shared by generate and verify.
+   * Streaming lets a slow CPU take as long as it needs: we only give up when Ollama goes silent
+   * for OLLAMA_IDLE_TIMEOUT_MS (or the OLLAMA_MAX_REQUEST_MS cap), and `onProgress` can show
+   * live token counts.
    * - `format`: the JSON Schema; Ollama uses it to force the reply into that shape.
    * - temperature 0.7 for generate (variety), 0 for verify (consistent answers).
-   * - `think` (verify only): turns the model's "thinking" mode on/off for models that support it
-   *   (e.g. qwen3). Off by default (OLLAMA_VERIFY_THINK=false) because thinking is very slow on CPU.
-   * Returns the reply text plus usage from Ollama's own token counts (0 if missing).
+   * - `think`: generate never thinks (not needed to write, and it costs minutes on CPU); verify
+   *   follows OLLAMA_VERIFY_THINK. Models without a thinking mode ignore think=false.
+   * - num_ctx: OLLAMA_NUM_CTX, so prompt + a full batch fit (Ollama's CPU default is 4096).
+   * - keep_alive: keep the model loaded between batches.
+   * Returns the joined reply text plus usage from Ollama's final counts (0 if missing).
    */
   private async chat(
     purpose: 'generate' | 'verify',
     messages: { role: string; content: string }[],
     format: unknown,
+    onProgress?: (p: GenerationProgress) => void,
   ) {
     const model = this.modelFor(purpose);
     const started = Date.now();
-    const res = await this.post<ChatResponse>('/api/chat', {
+    const r = await this.open('/api/chat', {
       model,
       messages,
       format,
-      stream: false,
-      options: { temperature: purpose === 'generate' ? 0.7 : 0 },
-      ...(purpose === 'verify' ? { think: env.OLLAMA_VERIFY_THINK } : {}),
+      stream: true,
+      keep_alive: KEEP_ALIVE,
+      think: purpose === 'verify' ? env.OLLAMA_VERIFY_THINK : false,
+      options: { temperature: purpose === 'generate' ? 0.7 : 0, num_ctx: env.OLLAMA_NUM_CTX },
     });
+    let text = '';
+    let tokens = 0;
+    let thinkingTokens = 0;
+    let final: ChatChunk = {};
+    let lastProgress = started;
+    try {
+      if (!r.res.body) throw new AiError('transient', 'Ollama returned an empty response');
+      await readNdjson(
+        r.res.body,
+        (chunk) => {
+          if (chunk.error) throw new AiError('transient', `Ollama error: ${chunk.error.slice(0, 200)}`);
+          if (chunk.message?.content) {
+            text += chunk.message.content;
+            tokens++;
+          }
+          if (chunk.message?.thinking) thinkingTokens++;
+          if (chunk.done) final = chunk;
+          const now = Date.now();
+          if (onProgress && now - lastProgress >= PROGRESS_EVERY_MS) {
+            lastProgress = now;
+            onProgress({ tokens, thinkingTokens, elapsedMs: now - started });
+          }
+        },
+        r.touch,
+      );
+    } catch (err) {
+      throw streamError(err, r.reason(), 'read');
+    } finally {
+      r.done();
+    }
+    if (!final.done) throw new AiError('transient', 'Ollama stream ended before the reply was complete');
     return {
-      text: res.message?.content,
+      text,
       usage: {
         model,
-        inputTokens: res.prompt_eval_count ?? 0,
-        outputTokens: res.eval_count ?? 0,
+        inputTokens: final.prompt_eval_count ?? 0,
+        outputTokens: final.eval_count ?? tokens + thinkingTokens,
         latencyMs: Date.now() - started,
       },
     };
   }
 
-  /** Generation: system + user messages, reply forced to the generation schema. */
-  protected callGenerate(_spec: GenerationSpec, system: string, user: string): Promise<RawResult> {
+  /** Generation: system + user messages, reply forced to the generation schema; live progress. */
+  protected callGenerate(spec: GenerationSpec, system: string, user: string): Promise<RawResult> {
     return this.chat(
       'generate',
       [
@@ -137,6 +339,7 @@ export class OllamaGenerator extends BaseGenerator {
         { role: 'user', content: user },
       ],
       generationJsonSchema,
+      spec.onProgress,
     );
   }
 
