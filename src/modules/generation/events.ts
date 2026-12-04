@@ -32,3 +32,31 @@ export const publishProgress = async (job: GenerationJobDto) => {
     logger.warn('[generation] progress publish failed', { jobId: job.id, error: (err as Error).message });
   }
 };
+
+/**
+ * Live "the AI is writing" tick while one batch is being written (streaming providers only, e.g.
+ * Ollama, about every 10 s). Not saved anywhere: it only lets the page show activity between
+ * batches. The next `progress` snapshot (after the batch) replaces it. Sent as SSE `writing`.
+ */
+export interface JobWritingTick {
+  /** Batch number in this run (1, 2, ...). */
+  batch: number;
+  /** Questions asked for in this batch. */
+  want: number;
+  /** Reply tokens written so far. */
+  tokens: number;
+  /** Time since the batch's request was sent, in ms. */
+  elapsedMs: number;
+}
+
+/** Channel for the live writing ticks of one job, e.g. "genjob:0193…:live". */
+export const liveChannel = (jobId: string) => `${jobChannel(jobId)}:live`;
+
+/** Publish one writing tick. Never throws (same best-effort rule as publishProgress). */
+export const publishWriting = async (jobId: string, tick: JobWritingTick) => {
+  try {
+    await redis.publish(liveChannel(jobId), JSON.stringify(tick));
+  } catch (err) {
+    logger.warn('[generation] writing tick publish failed', { jobId, error: (err as Error).message });
+  }
+};

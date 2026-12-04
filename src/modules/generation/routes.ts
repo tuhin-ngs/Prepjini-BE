@@ -74,7 +74,10 @@ docRoute({
   tag: 'AI generation',
   errors: [403, 404],
   summary: 'Server-Sent Events: `progress` (GenerationJob JSON) on every change, `end` when finished',
-  description: 'text/event-stream, heartbeat comment every 15 s. Documented response = one event payload.',
+  description:
+    'text/event-stream, heartbeat comment every 15 s. Documented response = one `progress` payload. ' +
+    'While a streaming provider (Ollama) writes a batch, `writing` events ({ batch, want, tokens, elapsedMs }) ' +
+    'arrive about every 10 s; they are not saved and the next `progress` replaces them.',
   params: JobIdParams,
   response: GenerationJobDto,
 });

@@ -11,7 +11,7 @@ import type { GeneratedItem } from '../../questionbank/service';
 import * as questionbank from '../../questionbank/service';
 import * as taxonomy from '../../taxonomy/service';
 import { isBudgetExhausted, istDate, nextIstMidnight } from '../budget';
-import { publishProgress } from '../events';
+import { publishProgress, publishWriting } from '../events';
 import { createMeteredGenerator } from '../ledger';
 import { keyIndexOf, toBankItem } from '../mapper';
 import * as repo from '../repo';
@@ -341,13 +341,13 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
         difficulty: job.difficulty as 1 | 2 | 3,
         count: want,
         avoidStems,
-        // streaming providers (Ollama) report live token counts; that replaces the heartbeat
-        onProgress: trace.enabled
-          ? (p) => {
-              stopWaiting();
-              trace.progress(p.tokens, p.thinkingTokens, p.elapsedMs);
-            }
-          : undefined,
+        // streaming providers (Ollama) report live token counts: they replace the console heartbeat
+        // and go to the page as SSE `writing` ticks, so it shows activity between batches
+        onProgress: (p) => {
+          stopWaiting();
+          if (trace.enabled) trace.progress(p.tokens, p.thinkingTokens, p.elapsedMs);
+          void publishWriting(jobId, { batch: batchNo, want, tokens: p.tokens, elapsedMs: p.elapsedMs });
+        },
       });
       stopWaiting();
       trace.step('generate', `${gen.items.length} valid item(s), ${gen.rejected} dropped by schema check`);

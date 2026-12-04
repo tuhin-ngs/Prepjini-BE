@@ -4,7 +4,7 @@ import type { Request, Response } from 'express';
 import { redis } from '../../config/redis';
 import { ctxFromReq } from '../../shared/ctx';
 import { sendSuccess } from '../../shared/response';
-import { jobChannel } from './events';
+import { jobChannel, liveChannel, type JobWritingTick } from './events';
 import type { AiUsageQuery, GenerationJobDto, PlanBody } from './schemas';
 import * as service from './service';
 import type { AiSettingsPatch } from './settings';
@@ -53,8 +53,9 @@ const HEARTBEAT_MS = 15_000;
  *  3. Send the current snapshot as the first `progress` event. Already finished → `end`, close.
  *  4. Subscribe on a DUPLICATED Redis connection: a connection in subscribe mode cannot run
  *     normal commands, so the shared `redis` client must not be used for it. One per stream.
- *  5. Heartbeat every 15 s. Every pub/sub message is forwarded as `progress`; a terminal status
- *     also sends `end` and closes.
+ *  5. Heartbeat every 15 s. Every job snapshot is forwarded as `progress`; a terminal status
+ *     also sends `end` and closes. The job's live channel (events.ts `liveChannel`) is forwarded
+ *     as `writing` ({ batch, want, tokens, elapsedMs }) while the AI writes a batch.
  *  6. Race: the job may finish after the snapshot but before SUBSCRIBE is active, and that
  *     final publish would be missed. So after subscribing we read the job once more and close
  *     with `end` if it is already terminal.
@@ -90,7 +91,9 @@ export const jobEvents = async (req: Request, res: Response) => {
     res.end();
   };
   req.on('close', close);
-  sub.on('message', (_channel: string, message: string) => {
+  sub.on('message', (channel: string, message: string) => {
+    // live "AI is writing" tick (not a job snapshot): forward as-is and keep the stream open
+    if (channel === liveChannel(job.id)) return send('writing', JSON.parse(message) as JobWritingTick);
     const dto = JSON.parse(message) as GenerationJobDto;
     send('progress', dto);
     if (service.isTerminal(dto.status)) {
@@ -98,7 +101,7 @@ export const jobEvents = async (req: Request, res: Response) => {
       close();
     }
   });
-  await sub.subscribe(jobChannel(job.id));
+  await sub.subscribe(jobChannel(job.id), liveChannel(job.id));
   // the job may have finished between the snapshot and the subscription
   const latest = await service.getJob(ctxFromReq(req), job.id);
   if (service.isTerminal(latest.status)) {
