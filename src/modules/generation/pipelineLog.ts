@@ -77,7 +77,7 @@ export const describeModels = (provider: AiProvider) => {
         verify: `${env.OLLAMA_VERIFY_MODEL}${env.OLLAMA_VERIFY_THINK ? ' (think)' : ''}`,
         embed: env.OLLAMA_EMBED_MODEL || '(fake fallback)',
         where:
-          `${env.OLLAMA_URL}  (batch=${env.OLLAMA_BATCH_SIZE}, num_ctx=${env.OLLAMA_NUM_CTX}, ` +
+          `${env.OLLAMA_URL}  (batch=${env.OLLAMA_BATCH_SIZE}, max tokens/question=${env.OLLAMA_TOKENS_PER_QUESTION}, num_ctx=${env.OLLAMA_NUM_CTX}, ` +
           `idle timeout=${fmtMs(env.OLLAMA_IDLE_TIMEOUT_MS)}, max/request=${fmtMs(env.OLLAMA_MAX_REQUEST_MS)})`,
       };
     case 'fake':

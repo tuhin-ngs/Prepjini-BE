@@ -157,7 +157,14 @@ const schema = z.object({
   /** Context window (prompt + reply tokens) asked from Ollama. Its own default on CPU is 4096. */
   OLLAMA_NUM_CTX: z.coerce.number().int().min(2048).default(8192),
   /** Questions per generate call with Ollama (1–10). Smaller = each call finishes sooner on CPU. */
-  OLLAMA_BATCH_SIZE: z.coerce.number().int().min(1).max(10).default(5),
+  OLLAMA_BATCH_SIZE: z.coerce.number().int().min(1).max(10).default(3),
+  /**
+   * Reply-length cap for one Ollama generate call, per question asked (Ollama `num_predict` =
+   * count × this + 300). A normal question with options and rationales is ~350–500 tokens; a model
+   * that starts rambling or repeating is cut off here instead of running to OLLAMA_MAX_REQUEST_MS.
+   * The cut-off reply counts as a bad-shape (schema) error and is retried.
+   */
+  OLLAMA_TOKENS_PER_QUESTION: z.coerce.number().int().min(200).default(600),
   /**
    * Windows only: stop the laptop from idle-sleeping while the worker runs AI jobs
    * (src/shared/keepAwake.ts). Empty = on when AI_PROVIDER=ollama outside production.

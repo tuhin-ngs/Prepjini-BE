@@ -35,6 +35,8 @@ interface ChatChunk {
   message?: { content?: string; thinking?: string };
   /** true on the final line. */
   done?: boolean;
+  /** Why the reply ended (final line): 'stop' = finished, 'length' = hit num_predict. */
+  done_reason?: string;
   /** Prompt (input) token count (final line). */
   prompt_eval_count?: number;
   /** Generated (output) token count (final line). */
@@ -268,6 +270,8 @@ export class OllamaGenerator extends BaseGenerator {
    * - `think`: generate never thinks (not needed to write, and it costs minutes on CPU); verify
    *   follows OLLAMA_VERIFY_THINK. Models without a thinking mode ignore think=false.
    * - num_ctx: OLLAMA_NUM_CTX, so prompt + a full batch fit (Ollama's CPU default is 4096).
+   * - num_predict (`maxTokens`, generate only): reply-length cap, so a rambling model stops early.
+   *   A reply cut off by it is unfinished JSON → a 'schema' error (retried with a fresh try).
    * - keep_alive: keep the model loaded between batches.
    * Returns the joined reply text plus usage from Ollama's final counts (0 if missing).
    */
@@ -276,6 +280,7 @@ export class OllamaGenerator extends BaseGenerator {
     messages: { role: string; content: string }[],
     format: unknown,
     onProgress?: (p: GenerationProgress) => void,
+    maxTokens?: number,
   ) {
     const model = this.modelFor(purpose);
     const started = Date.now();
@@ -286,7 +291,11 @@ export class OllamaGenerator extends BaseGenerator {
       stream: true,
       keep_alive: KEEP_ALIVE,
       think: purpose === 'verify' ? env.OLLAMA_VERIFY_THINK : false,
-      options: { temperature: purpose === 'generate' ? 0.7 : 0, num_ctx: env.OLLAMA_NUM_CTX },
+      options: {
+        temperature: purpose === 'generate' ? 0.7 : 0,
+        num_ctx: env.OLLAMA_NUM_CTX,
+        ...(maxTokens ? { num_predict: maxTokens } : {}),
+      },
     });
     let text = '';
     let tokens = 0;
@@ -319,6 +328,13 @@ export class OllamaGenerator extends BaseGenerator {
       r.done();
     }
     if (!final.done) throw new AiError('transient', 'Ollama stream ended before the reply was complete');
+    if (final.done_reason === 'length') {
+      throw new AiError(
+        'schema',
+        `Ollama reply cut off at ${final.eval_count ?? tokens} tokens (num_predict=${maxTokens}); the model ` +
+          'was rambling or repeating. Retrying; raise OLLAMA_TOKENS_PER_QUESTION if this keeps happening',
+      );
+    }
     return {
       text,
       usage: {
@@ -330,7 +346,10 @@ export class OllamaGenerator extends BaseGenerator {
     };
   }
 
-  /** Generation: system + user messages, reply forced to the generation schema; live progress. */
+  /**
+   * Generation: system + user messages, reply forced to the generation schema; live progress.
+   * Reply cap = count × OLLAMA_TOKENS_PER_QUESTION + 300 (JSON wrapper and slack).
+   */
   protected callGenerate(spec: GenerationSpec, system: string, user: string): Promise<RawResult> {
     return this.chat(
       'generate',
@@ -340,6 +359,7 @@ export class OllamaGenerator extends BaseGenerator {
       ],
       generationJsonSchema,
       spec.onProgress,
+      spec.count * env.OLLAMA_TOKENS_PER_QUESTION + 300,
     );
   }
 

@@ -40,6 +40,17 @@ const verifyReply = () => {
 
 const input = { stem: 'What is 2 + 2?', options: ['3', '4', '5', '6'], language: 'en' as const, grades: [3] };
 const noWait = { sleep: async () => {} };
+const spec = {
+  subject: 'Maths',
+  chapter: 'c',
+  topic: 't',
+  subtopic: 's',
+  grades: [3],
+  language: 'en' as const,
+  difficulty: 1 as const,
+  count: 1,
+  avoidStems: [],
+};
 
 describe('readNdjson', () => {
   it('parses lines split across chunks, including a last line without newline', async () => {
@@ -94,6 +105,25 @@ describe('OllamaGenerator (streaming)', () => {
     const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string);
     expect(body.think).toBe(false);
     expect(body.options.temperature).toBe(0.7);
+  });
+
+  it('caps generate replies at count × OLLAMA_TOKENS_PER_QUESTION + 300, verify uncapped', async () => {
+    fetchMock.mockImplementation(async () => new Response(streamOf(['{"done":true}\n']), { status: 200 }));
+    const g = new OllamaGenerator(undefined, { ...noWait, transientRetries: 0, schemaAttempts: 1 });
+    await g.generate({ ...spec, count: 3 }).catch(() => {});
+    await g.verify(input).catch(() => {});
+    const gen = JSON.parse(fetchMock.mock.calls[0]![1].body as string);
+    const ver = JSON.parse(fetchMock.mock.calls[1]![1].body as string);
+    expect(gen.options.num_predict).toBe(3 * env.OLLAMA_TOKENS_PER_QUESTION + 300);
+    expect(ver.options.num_predict).toBeUndefined();
+  });
+
+  it('treats a reply cut off by num_predict as a schema error and retries it', async () => {
+    const cut = `${JSON.stringify({ message: { content: '{"items":[' }, done: false })}\n${JSON.stringify({ done: true, done_reason: 'length', eval_count: 2100 })}\n`;
+    fetchMock.mockImplementation(async () => new Response(streamOf([cut]), { status: 200 }));
+    const g = new OllamaGenerator(undefined, { ...noWait, transientRetries: 0, schemaAttempts: 2 });
+    await expect(g.generate(spec)).rejects.toThrow(/cut off at 2100 tokens/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('fails with an honest message when the stream goes idle', async () => {
