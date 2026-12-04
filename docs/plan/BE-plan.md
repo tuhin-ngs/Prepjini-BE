@@ -117,3 +117,19 @@ a taxonomy; author a question with LaTeX; search it; publish; edit it (new versi
 ## 9. Deviations from spec
 The spec .docx is not edited; these decisions override it.
 - **Taxonomy grades** (spec §5.2, US-1.1): `grade_min`/`grade_max` are replaced by `grades smallint[]` (values 1–12, e.g. `{9,10}`). Grades are set on **chapters** only. Topics and subtopics always have exactly their chapter's grades (copied down, not editable). A subject's grades are the union of its chapters' grades (computed, not editable). boards, exams and languages are unchanged. `users.grade` (a student's own grade) is unchanged. AI generation/verification receive the subtopic's `grades` list instead of a single grade (AI-plan §4).
+
+## 10. Question history (question_events), added 2026-12-04
+- **Table `question_events`**: one row per lifecycle step of a question.
+  - Model: `src/modules/questionbank/models/questionEvent.model.ts`. The CHECKs and indexes are in bootstrap.sql.
+  - Keyed by `root_question_id`, so all versions of a question share one timeline.
+  - Steps recorded: created, generated, ai_verified, ai_published, edited, new_version, approved, rejected, admin_verified, retired, restored, reported, report_resolved, report_dismissed.
+  - `meta` holds the details. Edits store only the changed fields: `{changes:[{field,before,after}]}`.
+- **Writing events**: `recordEvent()` in `src/modules/questionbank/events.ts` sits next to every question `audit.record`, in the same transaction. `audit_log` and `question_reviews` are unchanged.
+- **`GET /questions/:id/history`**: the whole version chain, oldest first.
+  - Teachers see only the events of versions they can see.
+  - Teachers do not see who reported a question, unless it was them.
+- **`GET /review-queue`**:
+  - Each item adds `enteredQueueAt` and `lastEvent`.
+  - The list is sorted by `enteredQueueAt` (newest first). The keyset cursor is microsecond-exact.
+- **`question_reports.resolved_at`**: new column, set when a report is resolved or dismissed.
+- **Backfill (one-time, safe to re-run)**: `npm run backfill:question-events [-- --dry]`. Older edits have no diff (`meta.backfilled`).

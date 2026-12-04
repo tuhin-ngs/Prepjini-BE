@@ -262,3 +262,6 @@ Setup and day-to-day use: [../AI-setup-guide.md](../AI-setup-guide.md).
 ## 12. Open questions for the product owner
 - Should `out_of_syllabus` and `language_error` from the verifier block `auto_verified`? The spec says no, and the plan follows it for now. This matters most for Hindi/Sanskrit quality (spec §20.1).
 - Who are the named Hindi and Sanskrit reviewers (spec §20.2)? They are needed to confirm the Sanskrit banned-phrase list and the US-2.4 test set.
+
+## 13. Question history note (2026-12-04)
+Any new AI step that changes a question must also call `recordEvent(null, q, '<event>', { actorKind: 'ai', ... }, t)` from `questionbank/events.ts`, in the same transaction as its `audit.record`, so the step shows up in the question's history timeline. setVerification, publishAiVerified and insertGeneratedBatch already do this.
