@@ -13,6 +13,7 @@ import {
   IdParams,
   ListQuestionsQuery,
   QuestionDetailDto,
+  QuestionHistoryDto,
   QuestionSummaryDto,
   ReportDto,
   ResolveReportBody,
@@ -106,6 +107,23 @@ docRoute({
   summary: 'Full question incl. answer key, verification, versions and reviews',
   params: IdParams,
   response: QuestionDetailDto,
+});
+
+questionsRouter.get(
+  '/:id/history',
+  requirePermission('question.view_bank'),
+  validate({ params: IdParams }),
+  c.history,
+);
+docRoute({
+  method: 'get',
+  path: '/questions/:id/history',
+  tag: TAG,
+  errors: [403, 404],
+  summary:
+    'Lifecycle of a question across all its versions: who created, edited (with diff), approved, reported… and when',
+  params: IdParams,
+  response: QuestionHistoryDto,
 });
 
 questionsRouter.patch(

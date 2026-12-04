@@ -18,6 +18,9 @@ export const list = async (req: Request, res: Response) =>
 export const get = async (req: Request, res: Response) =>
   sendSuccess(res, 200, 'Question', await service.getQuestion(ctxFromReq(req), id(req)));
 
+export const history = async (req: Request, res: Response) =>
+  sendSuccess(res, 200, 'Question history', await service.getHistory(ctxFromReq(req), id(req)));
+
 export const create = async (req: Request, res: Response) =>
   sendSuccess(res, 201, 'Question created', await service.createQuestion(ctxFromReq(req), req.body));
 

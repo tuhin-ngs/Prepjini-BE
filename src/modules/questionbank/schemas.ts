@@ -2,12 +2,15 @@ import { z } from '../../shared/zod';
 import {
   BLOOM_LEVELS,
   DIFFICULTIES,
+  EVENT_ACTOR_KINDS,
   LANGUAGES,
+  QUESTION_EVENTS,
   QUESTION_SOURCES,
   QUESTION_STATUSES,
   REPORT_REASONS,
   REPORT_STATUSES,
   REVIEW_ACTIONS,
+  VERIFIED_VIA,
 } from '../../shared/enums';
 import { pageQuery } from '../../shared/pagination';
 
@@ -61,6 +64,13 @@ export const QuestionSummaryDto = z
     source: z.enum(QUESTION_SOURCES),
     status: z.enum(QUESTION_STATUSES),
     adminVerified: z.boolean(),
+    verifiedVia: z.enum(VERIFIED_VIA).nullable().openapi({
+      description:
+        "'ai' = AI-verified (see verifiedModel); 'human' = approved by approvedBy; null = unpublished",
+    }),
+    verifiedModel: z.string().nullable().openapi({ description: 'Verifier model id when AI-verified' }),
+    approvedBy: z.uuid().nullable(),
+    approvedByName: z.string().nullable().openapi({ description: 'Name of the approver (human-verified)' }),
     version: z.number().int(),
     tags: z.array(z.string()),
     createdBy: z.uuid().nullable(),
@@ -80,7 +90,6 @@ export const QuestionDetailDto = QuestionSummaryDto.extend({
   contentHash: z.string(),
   verification: z.record(z.string(), z.unknown()).nullable(),
   aiModel: z.string().nullable(),
-  approvedBy: z.uuid().nullable(),
   approvedAt: z.string().nullable(),
   retiredReason: z.string().nullable(),
   updatedAt: z.string(),
@@ -124,9 +133,54 @@ export const ReportDto = z
   .openapi('QuestionReport');
 export type ReportDto = z.infer<typeof ReportDto>;
 
-export const QUEUE_REASONS = ['needs_review', 'reported', 'auto_flagged'] as const;
+/** teacher_submitted = a teacher's question the AI verifier passed; it still needs an admin to publish. */
+export const QUEUE_REASONS = ['needs_review', 'teacher_submitted', 'reported', 'auto_flagged'] as const;
+
+/** One step in a question's lifecycle (question_events). */
+export const QuestionEventDto = z
+  .object({
+    id: z.string(),
+    questionId: z.uuid().openapi({ description: 'The version this happened on' }),
+    version: z.number().int().nullable(),
+    event: z.enum(QUESTION_EVENTS),
+    actorId: z.uuid().nullable(),
+    actorName: z.string().nullable(),
+    actorKind: z.enum(EVENT_ACTOR_KINDS),
+    fromStatus: z.enum(QUESTION_STATUSES).nullable(),
+    toStatus: z.enum(QUESTION_STATUSES).nullable(),
+    comment: z.string().nullable(),
+    meta: z
+      .record(z.string(), z.unknown())
+      .nullable()
+      .openapi({
+        description:
+          'Event details: edits {changes:[{field,before,after}]}, new_version {fromVersion,toVersion,changes}, ' +
+          'reports {reportId,reason}, AI {model,match,confidence,issues}, generated {generationJobId,model}',
+      }),
+    createdAt: z.string(),
+  })
+  .openapi('QuestionEvent');
+export type QuestionEventDto = z.infer<typeof QuestionEventDto>;
+
+export const QuestionHistoryDto = z
+  .object({ items: z.array(QuestionEventDto).openapi({ description: 'Oldest first, across all versions' }) })
+  .openapi('QuestionHistory');
+export type QuestionHistoryDto = z.infer<typeof QuestionHistoryDto>;
+
 export const ReviewQueueItemDto = QuestionSummaryDto.extend({
   reasons: z.array(z.enum(QUEUE_REASONS)),
+  enteredQueueAt: z.string().openapi({
+    description: 'When it entered the queue: moved to its current status, or got its latest open report',
+  }),
+  lastEvent: z
+    .object({
+      event: z.enum(QUESTION_EVENTS),
+      actorName: z.string().nullable(),
+      actorKind: z.enum(EVENT_ACTOR_KINDS),
+      createdAt: z.string(),
+    })
+    .nullable()
+    .openapi({ description: 'The latest step in this question’s history' }),
 }).openapi('ReviewQueueItem');
 
 export const BucketHealthDto = z

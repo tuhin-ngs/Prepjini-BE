@@ -57,6 +57,8 @@ export class QuestionReport extends Model<
   declare details: CreationOptional<string | null>;
   declare status: CreationOptional<ReportStatus>;
   declare resolvedBy: CreationOptional<string | null>;
+  /** When it was resolved or dismissed (null while open, and for rows resolved before this column existed). */
+  declare resolvedAt: CreationOptional<Date | null>;
   declare createdAt: CreationOptional<Date>;
 }
 
@@ -78,6 +80,7 @@ QuestionReport.init(
       validate: { isIn: [REPORT_STATUSES as unknown as string[]] },
     },
     resolvedBy: fk('users', { allowNull: true }),
+    resolvedAt: { type: DataTypes.DATE, allowNull: true },
     createdAt: timestampNow(),
   },
   { sequelize, tableName: 'question_reports', modelName: 'QuestionReport', updatedAt: false },

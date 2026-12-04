@@ -234,16 +234,35 @@ describe('review (spec §6.7, US-3.1)', () => {
     expect((await agents.teacher2.get(`/api/v1/questions/${q.id}`)).status).toBe(200); // now shared
   });
 
-  it('teacher approves auto_verified', async () => {
+  // Only admins publish: even an AI-verified (auto_verified) teacher question waits for an admin.
+  it('teacher cannot approve auto_verified; admin approves it as human-verified', async () => {
     const q = await author(agents.teacher);
     await setStatus(q.id, 'auto_verified');
-    expect((await review(agents.teacher, q.id, 'approve')).body.payload.status).toBe('published');
+    expect((await review(agents.teacher, q.id, 'approve')).status).toBe(403);
+    const res = await review(agents.admin, q.id, 'approve');
+    expect(res.status).toBe(200);
+    expect(res.body.payload).toMatchObject({
+      status: 'published',
+      verifiedVia: 'human',
+      verifiedModel: null,
+      approvedBy: userIds.admin,
+      approvedByName: 'admin',
+    });
   });
 
-  it('reject needs a reason', async () => {
+  it('auto_verified teacher questions are in the review queue as teacher_submitted', async () => {
     const q = await author(agents.teacher);
-    expect((await review(agents.teacher, q.id, 'reject')).status).toBe(400);
-    expect((await review(agents.teacher, q.id, 'reject', 'Ambiguous')).body.payload.status).toBe('rejected');
+    await setStatus(q.id, 'auto_verified');
+    const queue = await agents.admin.get('/api/v1/review-queue?reason=teacher_submitted&limit=100');
+    const item = queue.body.payload.items.find((i: { id: string }) => i.id === q.id);
+    expect(item).toMatchObject({ reasons: ['teacher_submitted'] });
+  });
+
+  it('reject needs a reason; teachers cannot reject', async () => {
+    const q = await author(agents.teacher);
+    expect((await review(agents.teacher, q.id, 'reject', 'Ambiguous')).status).toBe(403);
+    expect((await review(agents.admin, q.id, 'reject')).status).toBe(400);
+    expect((await review(agents.admin, q.id, 'reject', 'Ambiguous')).body.payload.status).toBe('rejected');
   });
 
   it('admin_verify a published question', async () => {
@@ -257,7 +276,7 @@ describe('review (spec §6.7, US-3.1)', () => {
     const a = await author(agents.teacher);
     const b = await author(agents.teacher);
     await setStatus(a.id, 'auto_verified');
-    const res = await agents.teacher.post('/api/v1/questions/review/bulk').send({ ids: [a.id, b.id] });
+    const res = await agents.admin.post('/api/v1/questions/review/bulk').send({ ids: [a.id, b.id] });
     expect(res.status).toBe(200);
     expect(res.body.payload.approved).toEqual([a.id]);
     expect(res.body.payload.skipped).toEqual([{ id: b.id, reason: 'status is needs_review' }]);
@@ -267,7 +286,7 @@ describe('review (spec §6.7, US-3.1)', () => {
 describe('edit and versions (US-3.4)', () => {
   it('unpublished edit is in place and goes back through verification', async () => {
     const q = await author(agents.teacher);
-    await review(agents.teacher, q.id, 'reject', 'typo').expect(200);
+    await review(agents.admin, q.id, 'reject', 'typo').expect(200);
     const res = await agents.teacher
       .patch(`/api/v1/questions/${q.id}`)
       .send({ stem: 'A pole casts a shadow equal to its height. What is the angle of elevation $\\theta$?' });
@@ -396,6 +415,105 @@ describe('reports and the review queue (US-3.5, spec §7.4)', () => {
     await review(agents.admin, published, 'retire', 'Wrong key').expect(200);
     expect(await QuestionReport.count({ where: { questionId: published, status: 'open' } })).toBe(0);
     expect((await review(agents.admin, published, 'restore')).body.payload.status).toBe('published');
+  });
+});
+
+describe('question history (question_events)', () => {
+  type Ev = {
+    event: string;
+    questionId: string;
+    version: number | null;
+    actorId: string | null;
+    actorName: string | null;
+    actorKind: string;
+    fromStatus: string | null;
+    toStatus: string | null;
+    comment: string | null;
+    meta: Record<string, unknown> | null;
+  };
+  const historyOf = async (agent: Agent, id: string) => {
+    const res = await agent.get(`/api/v1/questions/${id}/history`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return res.body.payload.items as Ev[];
+  };
+
+  it('records the whole lifecycle across versions, with edit diffs and actors', async () => {
+    const q = await author(agents.teacher);
+    // in-place edit of an unpublished question (one option changed)
+    const current = await agents.admin.get(`/api/v1/questions/${q.id}`);
+    const options = current.body.payload.options.map(
+      (o: { content: string; isCorrect: boolean; rationale: string | null }, i: number) => ({
+        content: i === 1 ? `${o.content} (edited)` : o.content,
+        isCorrect: o.isCorrect,
+        rationale: o.rationale,
+      }),
+    );
+    await agents.teacher.patch(`/api/v1/questions/${q.id}`).send({ options }).expect(200);
+    await setStatus(q.id, 'needs_review');
+    await review(agents.admin, q.id, 'approve', 'Looks right').expect(200);
+    const v2 = (await agents.admin.patch(`/api/v1/questions/${q.id}`).send({ difficulty: 3 }).expect(200))
+      .body.payload as { id: string };
+    await agents.student
+      .post(`/api/v1/questions/${v2.id}/reports`)
+      .send({ reason: 'typo', details: 'spelling' })
+      .expect(201);
+    const report = await QuestionReport.findOne({ where: { questionId: v2.id } });
+    await agents.admin
+      .patch(`/api/v1/questions/reports/${report!.id}`)
+      .send({ status: 'resolved', comment: 'fixed' })
+      .expect(200);
+    expect((await QuestionReport.findByPk(report!.id))!.resolvedAt).toBeInstanceOf(Date);
+
+    const items = await historyOf(agents.admin, v2.id);
+    const userEvents = items.filter((e) => e.actorKind === 'user').map((e) => e.event);
+    expect(userEvents).toEqual([
+      'created',
+      'edited',
+      'approved',
+      'new_version',
+      'reported',
+      'report_resolved',
+    ]);
+
+    const editEv = items.find((e) => e.event === 'edited')!;
+    expect(editEv).toMatchObject({ actorId: userIds.teacher, questionId: q.id, version: 1 });
+    expect((editEv.meta!.changes as { field: string }[]).map((c) => c.field)).toEqual(['option.1']);
+
+    const approveEv = items.find((e) => e.event === 'approved')!;
+    expect(approveEv).toMatchObject({
+      fromStatus: 'needs_review',
+      toStatus: 'published',
+      comment: 'Looks right',
+    });
+    expect(approveEv.actorName).toBeTruthy();
+
+    const nv = items.find((e) => e.event === 'new_version')!;
+    expect(nv).toMatchObject({ questionId: v2.id, version: 2 });
+    expect(nv.meta).toMatchObject({ fromVersion: 1, toVersion: 2, previousQuestionId: q.id });
+    expect(nv.meta!.changes).toEqual([{ field: 'difficulty', before: 2, after: 3 }]);
+
+    expect(items.find((e) => e.event === 'report_resolved')).toMatchObject({
+      questionId: v2.id,
+      comment: 'fixed',
+    });
+    // the same timeline from either version
+    expect((await historyOf(agents.admin, q.id)).length).toBe(items.length);
+    // teachers do not see who reported
+    const asTeacher = await historyOf(agents.teacher, v2.id);
+    expect(asTeacher.find((e) => e.event === 'reported')).toMatchObject({ actorId: null, actorName: null });
+  });
+
+  it('the queue shows when a question entered it and its latest event', async () => {
+    const q = await author(agents.teacher);
+    const queue = await agents.admin.get('/api/v1/review-queue?reason=needs_review&limit=100');
+    const item = queue.body.payload.items.find((i: { id: string }) => i.id === q.id);
+    expect(item).toBeTruthy();
+    expect(Date.parse(item.enteredQueueAt)).toBeGreaterThanOrEqual(Date.parse(item.createdAt));
+    expect(item.lastEvent).toMatchObject({ actorKind: expect.any(String), createdAt: expect.any(String) });
+    const times = queue.body.payload.items.map((i: { enteredQueueAt: string }) =>
+      Date.parse(i.enteredQueueAt),
+    );
+    expect([...times].sort((a, b) => b - a)).toEqual(times);
   });
 });
 

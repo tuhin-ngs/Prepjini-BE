@@ -119,6 +119,7 @@ SELECT pj_add_check('questions', 'questions_difficulty_check', $c$difficulty BET
 SELECT pj_add_check('questions', 'questions_bloom_level_check', $c$bloom_level IN ('remember','understand','apply','analyse','evaluate')$c$);
 SELECT pj_add_check('questions', 'questions_source_check', $c$source IN ('ai','teacher','import')$c$);
 SELECT pj_add_check('questions', 'questions_status_check', $c$status IN ('generated','needs_review','auto_verified','published','rejected','retired')$c$);
+SELECT pj_add_check('questions', 'questions_verified_via_check', $c$verified_via IN ('ai','human')$c$);
 CREATE INDEX IF NOT EXISTS q_bucket ON questions (subtopic_id, language, difficulty, status);
 CREATE UNIQUE INDEX IF NOT EXISTS q_hash_live ON questions (content_hash)
   WHERE status NOT IN ('rejected','retired');
@@ -186,6 +187,12 @@ SELECT pj_add_check('question_reports', 'question_reports_reason_check', $c$reas
 SELECT pj_add_check('question_reports', 'question_reports_status_check', $c$status IN ('open','resolved','dismissed')$c$);
 SELECT pj_add_check('question_reports', 'question_reports_details_len_check', $c$details IS NULL OR char_length(details) <= 500$c$);
 CREATE INDEX IF NOT EXISTS question_reports_open_idx ON question_reports (question_id) WHERE status = 'open';
+
+-- ---------- question_events (lifecycle timeline; values match QUESTION_EVENTS / EVENT_ACTOR_KINDS) ----------
+SELECT pj_add_check('question_events', 'question_events_event_check', $c$event IN ('created','generated','ai_verified','ai_published','edited','new_version','approved','rejected','admin_verified','retired','restored','reported','report_resolved','report_dismissed')$c$);
+SELECT pj_add_check('question_events', 'question_events_actor_kind_check', $c$actor_kind IN ('user','ai','system')$c$);
+CREATE INDEX IF NOT EXISTS question_events_root_idx ON question_events (root_question_id, created_at, id);
+CREATE INDEX IF NOT EXISTS question_events_question_idx ON question_events (question_id, created_at DESC);
 
 -- ---------- audit_log ----------
 CREATE INDEX IF NOT EXISTS audit_log_tenant_created_idx ON audit_log (tenant_id, created_at DESC);

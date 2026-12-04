@@ -26,7 +26,8 @@
     "ai:eval": "ts-node scripts/ai-eval/generate-sample.ts",
     "ai:eval:summary": "ts-node scripts/ai-eval/summarize.ts",
     "ai:wrong-key": "ts-node scripts/ai-eval/wrong-key-test.ts",
-    "ai:backfill": "ts-node scripts/ai-eval/backfill-verification.ts"
+    "ai:backfill": "ts-node scripts/ai-eval/backfill-verification.ts",
+    "backfill:question-events": "ts-node scripts/backfill-question-events.ts"
   },
   "dependencies": {
     "@asteasolutions/zod-to-openapi": "^8.5.0",

@@ -12,6 +12,7 @@ import { TaxonomyNodeTranslation } from '../modules/taxonomy/models/taxonomyNode
 import { Question } from '../modules/questionbank/models/question.model';
 import { QuestionOption } from '../modules/questionbank/models/questionOption.model';
 import { QuestionReport, QuestionReview } from '../modules/questionbank/models/questionReview.model';
+import { QuestionEvent } from '../modules/questionbank/models/questionEvent.model';
 import { AuditLog } from '../modules/admin/models/auditLog.model';
 // AI generation models: job rows, one ledger row per AI call (cost metering), admin AI settings.
 import { GenerationJob } from '../modules/generation/models/generationJob.model';
@@ -31,6 +32,7 @@ export const models = {
   QuestionOption,
   QuestionReview,
   QuestionReport,
+  QuestionEvent,
   AuditLog,
   GenerationJob,
   AiUsageLedger,

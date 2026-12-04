@@ -4,6 +4,7 @@ import type { Ctx } from '../../shared/ctx';
 import type { Language, QuestionStatus, QuestionSource } from '../../shared/enums';
 import { Question } from './models/question.model';
 import { QuestionOption } from './models/questionOption.model';
+import { QuestionEvent } from './models/questionEvent.model';
 import { QuestionReport, QuestionReview } from './models/questionReview.model';
 
 /**
@@ -138,40 +139,111 @@ export const bucketCounts = (ctx: Ctx, subtopicId: string) =>
  * Review queue (spec §7.4): needs_review, or reported (≥ 3 open reports, or any open
  * wrong_answer report by a teacher/admin). Reads users.role for the reporter: a deliberate,
  * read-only join (the report table has no reporter role).
+ *
+ * entered_at = when the question entered the queue, the earliest of the reasons that apply:
+ * - needs_review / teacher_submitted: the latest question_events row that moved it to its current
+ *   status (falls back to created_at for questions with no events);
+ * - reported: when the 3rd open report arrived, or the first staff wrong_answer report.
+ * Sorted newest first by entered_at; `entered_key` is entered_at as a microsecond-exact UTC string
+ * for the keyset cursor (a JS Date would drop the microseconds and skip or repeat rows).
  */
 export const listReviewQueue = (
   ctx: Ctx,
-  reason: 'needs_review' | 'reported' | 'auto_flagged' | undefined,
+  reason: 'needs_review' | 'teacher_submitted' | 'reported' | 'auto_flagged' | undefined,
   limit: number,
   after: { c: string; i: string } | null,
 ) =>
-  sequelize.query<{ id: string; needs_review: boolean; reported: boolean; created_at: Date }>(
-    `SELECT * FROM (
-       SELECT q.id, q.created_at,
-              (q.status = 'needs_review') AS needs_review,
-              (COALESCE(r.open_count, 0) >= 3 OR COALESCE(r.staff_wrong, 0) > 0) AS reported
-         FROM questions q
-         LEFT JOIN LATERAL (
-              SELECT count(*) AS open_count,
-                     count(*) FILTER (WHERE rep.reason = 'wrong_answer'
-                                        AND u.role IN ('teacher','content_admin','super_admin')) AS staff_wrong
-                FROM question_reports rep JOIN users u ON u.id = rep.reported_by
-               WHERE rep.question_id = q.id AND rep.status = 'open') r ON true
-        WHERE (q.owner_tenant_id IS NULL OR q.owner_tenant_id = :tenantId)
-          AND q.status NOT IN ('rejected', 'retired')
-     ) x
-     WHERE (x.needs_review OR x.reported)
-       ${reason === 'needs_review' ? 'AND x.needs_review' : ''}
-       ${reason === 'reported' ? 'AND x.reported' : ''}
-       ${reason === 'auto_flagged' ? 'AND false' : ''}
-       ${after ? 'AND (x.created_at < :c OR (x.created_at = :c AND x.id < :i))' : ''}
-     ORDER BY x.created_at DESC, x.id DESC
-     LIMIT :limit`,
+  sequelize.query<{
+    id: string;
+    needs_review: boolean;
+    teacher_submitted: boolean;
+    reported: boolean;
+    entered_at: Date;
+    entered_key: string;
+  }>(
+    `SELECT y.*, to_char(y.entered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS entered_key
+       FROM (
+         SELECT x.id, x.needs_review, x.teacher_submitted, x.reported,
+                LEAST(
+                  CASE WHEN x.needs_review OR x.teacher_submitted THEN COALESCE(x.status_at, x.created_at) END,
+                  CASE WHEN x.reported THEN LEAST(x.third_open_at, x.staff_wrong_at) END
+                ) AS entered_at
+           FROM (
+             SELECT q.id, q.created_at,
+                    (q.status = 'needs_review') AS needs_review,
+                    (q.status = 'auto_verified' AND q.source <> 'ai') AS teacher_submitted,
+                    (COALESCE(r.open_count, 0) >= 3 OR COALESCE(r.staff_wrong, 0) > 0) AS reported,
+                    se.at AS status_at, r.third_open_at, r.staff_wrong_at
+               FROM questions q
+               LEFT JOIN LATERAL (
+                    SELECT count(*) AS open_count,
+                           count(*) FILTER (WHERE rep.reason = 'wrong_answer'
+                                              AND u.role IN ('teacher','content_admin','super_admin')) AS staff_wrong,
+                           (array_agg(rep.created_at ORDER BY rep.created_at))[3] AS third_open_at,
+                           min(rep.created_at) FILTER (WHERE rep.reason = 'wrong_answer'
+                                              AND u.role IN ('teacher','content_admin','super_admin')) AS staff_wrong_at
+                      FROM question_reports rep JOIN users u ON u.id = rep.reported_by
+                     WHERE rep.question_id = q.id AND rep.status = 'open') r ON true
+               LEFT JOIN LATERAL (
+                    SELECT max(e.created_at) AS at FROM question_events e
+                     WHERE e.question_id = q.id AND e.to_status = q.status) se ON true
+              WHERE (q.owner_tenant_id IS NULL OR q.owner_tenant_id = :tenantId)
+                AND q.status NOT IN ('rejected', 'retired')
+           ) x
+          WHERE (x.needs_review OR x.teacher_submitted OR x.reported)
+            ${reason === 'needs_review' ? 'AND x.needs_review' : ''}
+            ${reason === 'teacher_submitted' ? 'AND x.teacher_submitted' : ''}
+            ${reason === 'reported' ? 'AND x.reported' : ''}
+            ${reason === 'auto_flagged' ? 'AND false' : ''}
+       ) y
+      ${after ? 'WHERE (y.entered_at < CAST(:c AS timestamptz) OR (y.entered_at = CAST(:c AS timestamptz) AND y.id < :i))' : ''}
+      ORDER BY y.entered_at DESC, y.id DESC
+      LIMIT :limit`,
     {
       replacements: { tenantId: ctx.tenantId, limit: limit + 1, c: after?.c ?? null, i: after?.i ?? null },
       type: QueryTypes.SELECT,
     },
   );
+
+// ---------------------------------------------------------------- lifecycle events
+/** Every event of one question's version chain, oldest first. */
+export const findEventsByRoot = (rootQuestionId: string) =>
+  QuestionEvent.findAll({
+    where: { rootQuestionId },
+    order: [
+      ['createdAt', 'ASC'],
+      ['id', 'ASC'],
+    ],
+  });
+
+/** The newest event per version chain, in one query: Map rootQuestionId → event. */
+export const latestEventsByRoots = async (rootIds: string[]) => {
+  const map = new Map<
+    string,
+    {
+      event: QuestionEvent['event'];
+      actor_id: string | null;
+      actor_kind: QuestionEvent['actorKind'];
+      created_at: Date;
+    }
+  >();
+  if (!rootIds.length) return map;
+  const rows = await sequelize.query<{
+    root_question_id: string;
+    event: QuestionEvent['event'];
+    actor_id: string | null;
+    actor_kind: QuestionEvent['actorKind'];
+    created_at: Date;
+  }>(
+    `SELECT DISTINCT ON (root_question_id) root_question_id, event, actor_id, actor_kind, created_at
+       FROM question_events
+      WHERE root_question_id IN (:ids)
+      ORDER BY root_question_id, created_at DESC, id DESC`,
+    { replacements: { ids: rootIds }, type: QueryTypes.SELECT },
+  );
+  for (const r of rows) map.set(r.root_question_id, r);
+  return map;
+};
 
 // ---------------------------------------------------------------- AI pipeline (system, no ctx)
 /** Published questions in a bucket: shared bank + (optionally) one tenant's own. */
@@ -188,6 +260,47 @@ export const countPublishedSystem = async (
       [Op.or]: [{ ownerTenantId: null }, ...(tenantId ? [{ ownerTenantId: tenantId }] : [])],
     },
   });
+
+/**
+ * Question papers: up to `n` random published questions of a bucket that this tenant may use
+ * (shared bank + its own), leaving out `excludeIds`. Returns ids.
+ */
+export const pickPublished = async (
+  b: { subtopicId: string; language: Language; difficulty: number },
+  tenantId: string,
+  excludeIds: string[],
+  n: number,
+): Promise<string[]> => {
+  if (n <= 0) return [];
+  const rows = await Question.findAll({
+    attributes: ['id'],
+    where: {
+      subtopicId: b.subtopicId,
+      language: b.language,
+      difficulty: b.difficulty,
+      status: 'published',
+      [Op.or]: [{ ownerTenantId: null }, { ownerTenantId: tenantId }],
+      ...(excludeIds.length ? { id: { [Op.notIn]: excludeIds } } : {}),
+    },
+    order: sequelize.random(),
+    limit: n,
+  });
+  return rows.map((r) => r.id);
+};
+
+/** Of these ids, the ones still published and usable by this tenant (papers drop the rest). */
+export const stillPublished = async (ids: string[], tenantId: string): Promise<Set<string>> => {
+  if (!ids.length) return new Set();
+  const rows = await Question.findAll({
+    attributes: ['id'],
+    where: {
+      id: ids,
+      status: 'published',
+      [Op.or]: [{ ownerTenantId: null }, { ownerTenantId: tenantId }],
+    },
+  });
+  return new Set(rows.map((r) => r.id));
+};
 
 /** Newest live stems in a bucket of the shared bank (for the AI avoid-list). */
 export const recentStemsSystem = async (
@@ -327,14 +440,19 @@ export const idsByJobSystem = async (jobId: string, status: QuestionStatus) =>
  * Used to rebuild a job's counters after a crash (the DB is the truth, not the job row).
  */
 export const jobStatsSystem = async (jobId: string) => {
-  const [row] = await sequelize.query<{ total: string; flagged: string }>(
+  const [row] = await sequelize.query<{ total: string; flagged: string; published: string }>(
     `SELECT COUNT(*) AS total,
-            COUNT(*) FILTER (WHERE status = 'needs_review' OR (verification->>'match') = 'false') AS flagged
+            COUNT(*) FILTER (WHERE status = 'needs_review' OR (verification->>'match') = 'false') AS flagged,
+            COUNT(*) FILTER (WHERE status = 'published' AND verified_via = 'ai') AS published
        FROM questions
       WHERE generation_job_id = :jobId`,
     { replacements: { jobId }, type: QueryTypes.SELECT },
   );
-  return { total: Number(row?.total ?? 0), flagged: Number(row?.flagged ?? 0) };
+  return {
+    total: Number(row?.total ?? 0),
+    flagged: Number(row?.flagged ?? 0),
+    published: Number(row?.published ?? 0),
+  };
 };
 
 // ---------------------------------------------------------------- reviews / reports
@@ -375,7 +493,7 @@ export const findReportById = (id: string, t?: Transaction) =>
 /** Close all open reports of a question (e.g. when it is retired). Returns how many. */
 export const resolveOpenReports = async (questionId: string, resolvedBy: string, t: Transaction) => {
   const [n] = await QuestionReport.update(
-    { status: 'resolved', resolvedBy },
+    { status: 'resolved', resolvedBy, resolvedAt: new Date() },
     { where: { questionId, status: 'open' }, transaction: t },
   );
   return n;

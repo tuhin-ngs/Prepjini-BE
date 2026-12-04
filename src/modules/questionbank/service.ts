@@ -12,6 +12,7 @@ import { audit } from '../admin/audit.service';
 import * as generation from '../generation/service';
 import * as identity from '../identity/service';
 import * as taxonomy from '../taxonomy/service';
+import { contentDiff, contentOf, recordEvent, REVIEW_EVENT, type ContentSnapshot } from './events';
 import type { Question } from './models/question.model';
 import type { QuestionOption } from './models/questionOption.model';
 import * as repo from './repo';
@@ -31,6 +32,8 @@ import type {
   CreateReportBody,
   ListQuestionsQuery,
   QuestionDetailDto,
+  QuestionEventDto,
+  QuestionHistoryDto,
   QuestionSummaryDto,
   ReportDto,
   ResolveReportBody,
@@ -80,6 +83,7 @@ const toSummary = (
   options: QuestionOption[],
   openReports: number,
   search?: string,
+  names: Map<string, string> = new Map(),
 ): QuestionSummaryDto => ({
   id: q.id,
   ownerTenantId: q.ownerTenantId ?? null,
@@ -93,6 +97,10 @@ const toSummary = (
   source: q.source,
   status: q.status,
   adminVerified: q.adminVerified,
+  verifiedVia: q.verifiedVia ?? null,
+  verifiedModel: q.verifiedModel ?? null,
+  approvedBy: q.approvedBy ?? null,
+  approvedByName: q.approvedBy ? (names.get(q.approvedBy) ?? null) : null,
   version: q.version,
   tags: q.tags ?? [],
   createdBy: q.createdBy ?? null,
@@ -102,11 +110,16 @@ const toSummary = (
   createdAt: q.createdAt.toISOString(),
 });
 
-/** Summaries for many questions with batched option + report-count loading (no N+1). */
+/** Summaries for many questions with batched option, report-count and approver-name loading (no N+1). */
 const summarize = async (questions: Question[], search?: string) => {
   const ids = questions.map((q) => q.id);
-  const [options, reports] = await Promise.all([repo.findOptions(ids), repo.openReportCounts(ids)]);
-  return questions.map((q) => toSummary(q, options.get(q.id) ?? [], reports.get(q.id) ?? 0, search));
+  const approvers = questions.map((q) => q.approvedBy).filter((x): x is string => !!x);
+  const [options, reports, names] = await Promise.all([
+    repo.findOptions(ids),
+    repo.openReportCounts(ids),
+    approvers.length ? identity.getUserNames(approvers) : Promise.resolve(new Map<string, string>()),
+  ]);
+  return questions.map((q) => toSummary(q, options.get(q.id) ?? [], reports.get(q.id) ?? 0, search, names));
 };
 
 /** Audit-friendly snapshot (no options content, to keep audit rows small). */
@@ -120,6 +133,16 @@ const snapshot = (q: Question) => ({
   contentHash: q.contentHash,
   adminVerified: q.adminVerified,
   retiredReason: q.retiredReason ?? null,
+});
+
+/** The parts of a verification JSON worth showing in the history (not near-duplicate lists). */
+const verificationSummary = (v: Record<string, unknown>) => ({
+  model: v.model ?? null,
+  chosenIndex: v.chosenIndex ?? null,
+  keyIndex: v.keyIndex ?? null,
+  match: v.match ?? null,
+  confidence: v.confidence ?? null,
+  issues: Array.isArray(v.issues) ? v.issues : [],
 });
 
 /** Load a question the actor may see, else 404 (never reveal other schools' questions). */
@@ -229,7 +252,6 @@ export const getQuestion = async (ctx: Ctx, id: string): Promise<QuestionDetailD
     contentHash: q.contentHash,
     verification: q.verification ?? null,
     aiModel: q.aiModel ?? null,
-    approvedBy: q.approvedBy ?? null,
     approvedAt: q.approvedAt ? q.approvedAt.toISOString() : null,
     retiredReason: q.retiredReason ?? null,
     updatedAt: q.updatedAt.toISOString(),
@@ -252,6 +274,47 @@ export const getQuestion = async (ctx: Ctx, id: string): Promise<QuestionDetailD
     stats: { usageCount: null, pValue: null },
     similar,
   };
+};
+
+/**
+ * GET /questions/:id/history: the lifecycle of a question across all its versions, oldest first.
+ * Same visibility as the detail. Non-admins only see events of versions they may see (as in
+ * `versions` above) and do not see who reported a question unless it was them.
+ */
+export const getHistory = async (ctx: Ctx, id: string): Promise<QuestionHistoryDto> => {
+  const actor = await actorOf(ctx);
+  const q = await loadVisible(actor, id);
+  const root = q.rootQuestionId ?? q.id;
+  const [events, versions] = await Promise.all([repo.findEventsByRoot(root), repo.findVersions(root)]);
+  const admin = isAdmin(actor);
+  const versionOf = new Map(versions.map((v) => [v.id, v]));
+  const visible = events.filter((e) => {
+    if (admin || e.questionId === q.id) return true;
+    const v = versionOf.get(e.questionId);
+    return !!v && (v.status === 'published' || v.status === 'retired');
+  });
+  const hidden = (e: (typeof visible)[number]) =>
+    !admin && e.event === 'reported' && e.actorId !== ctx.userId;
+  const actorIds = [...new Set(visible.filter((e) => e.actorId && !hidden(e)).map((e) => e.actorId!))];
+  const names = actorIds.length ? await identity.getUserNames(actorIds) : new Map<string, string>();
+  const items: QuestionEventDto[] = visible.map((e) => {
+    const mask = hidden(e);
+    return {
+      id: String(e.id),
+      questionId: e.questionId,
+      version: versionOf.get(e.questionId)?.version ?? null,
+      event: e.event,
+      actorId: mask ? null : e.actorId,
+      actorName: mask || !e.actorId ? null : (names.get(e.actorId) ?? null),
+      actorKind: e.actorKind,
+      fromStatus: e.fromStatus,
+      toStatus: e.toStatus,
+      comment: e.comment,
+      meta: e.meta,
+      createdAt: e.createdAt.toISOString(),
+    };
+  });
+  return { items };
 };
 
 /** How many similar questions the detail shows, and how many are fetched before the visibility filter. */
@@ -329,6 +392,7 @@ export const createQuestion = async (ctx: Ctx, body: CreateQuestionBody): Promis
     );
     await repo.createOptions(optionRows(id, content.options), t);
     await audit.record(ctx, 'question.create', 'question', id, null, snapshot(q), { transaction: t });
+    await recordEvent(ctx, q, 'created', { to: q.status }, t);
   });
 
   await generation.enqueueVerification(id);
@@ -359,6 +423,9 @@ export const updateQuestion = async (
     const q = await loadWritable(actor, id, t);
     const before = snapshot(q);
     if (q.status === 'retired') throw conflict('This question is retired; restore it before editing');
+    // options are updated in place below, so the same instances give the "after" content too
+    const current = (await repo.findOptions([q.id], t)).get(q.id) ?? [];
+    const beforeContent = contentOf(q, current);
 
     const published = q.status === 'published';
     if (published && !can(ctx.role, 'question.edit_published')) {
@@ -376,7 +443,6 @@ export const updateQuestion = async (
     if (!contentChanged) {
       await q.update(meta, { transaction: t });
     } else {
-      const current = (await repo.findOptions([q.id], t)).get(q.id) ?? [];
       const merged: ContentInput & { difficulty: number } = {
         subtopicId: body.subtopicId ?? q.subtopicId,
         language: body.language ?? q.language,
@@ -421,6 +487,8 @@ export const updateQuestion = async (
             createdBy: ctx.userId,
             approvedBy: ctx.userId,
             approvedAt: new Date(),
+            verifiedVia: 'human',
+            verifiedModel: null,
           },
           t,
         );
@@ -441,6 +509,32 @@ export const updateQuestion = async (
         await audit.record(ctx, 'question.new_version', 'question', resultId, before, snapshot(v2), {
           transaction: t,
         });
+        const afterContent: ContentSnapshot = {
+          subtopicId: v2.subtopicId,
+          language: v2.language,
+          difficulty: v2.difficulty,
+          bloomLevel: v2.bloomLevel ?? null,
+          stem: v2.stem,
+          explanation: v2.explanation,
+          tags: [...(v2.tags ?? [])],
+          options: content.options,
+        };
+        await recordEvent(
+          ctx,
+          v2,
+          'new_version',
+          {
+            from: 'published',
+            to: v2.status,
+            meta: {
+              fromVersion: q.version,
+              toVersion: v2.version,
+              previousQuestionId: q.id,
+              changes: contentDiff(beforeContent, afterContent),
+            },
+          },
+          t,
+        );
         buckets.push(bucketOf(q), bucketOf(v2));
         return;
       }
@@ -460,6 +554,8 @@ export const updateQuestion = async (
           verification: null,
           approvedBy: null,
           approvedAt: null,
+          verifiedVia: null,
+          verifiedModel: null,
         },
         { transaction: t },
       );
@@ -475,6 +571,17 @@ export const updateQuestion = async (
 
     await repo.addReview({ questionId: q.id, reviewerId: ctx.userId, action: 'edit' }, t);
     await audit.record(ctx, 'question.update', 'question', q.id, before, snapshot(q), { transaction: t });
+    await recordEvent(
+      ctx,
+      q,
+      'edited',
+      {
+        from: before.status,
+        to: q.status,
+        meta: { changes: contentDiff(beforeContent, contentOf(q, current)) },
+      },
+      t,
+    );
   });
 
   if (reverify) await generation.enqueueVerification(resultId);
@@ -501,15 +608,30 @@ const applyDecision = async (
     {
       status: decision.to,
       ...(decision.adminVerified ? { adminVerified: true } : {}),
-      ...(action === 'approve' ? { approvedBy: ctx.userId, approvedAt: now } : {}),
+      // a manual approve / admin-verify makes it "human-verified" by this user (label + audit)
+      ...(action === 'approve' || action === 'admin_verify'
+        ? { approvedBy: ctx.userId, approvedAt: now, verifiedVia: 'human' as const, verifiedModel: null }
+        : {}),
       ...(action === 'retire' ? { retiredReason: comment ?? null } : {}),
       ...(action === 'restore' ? { retiredReason: null } : {}),
     },
     { transaction: t },
   );
-  if (action === 'retire') await repo.resolveOpenReports(q.id, ctx.userId, t);
+  const reportsResolved = action === 'retire' ? await repo.resolveOpenReports(q.id, ctx.userId, t) : 0;
   await repo.addReview({ questionId: q.id, reviewerId: ctx.userId, action, comment }, t);
   await audit.record(ctx, `question.${action}`, 'question', q.id, before, snapshot(q), { transaction: t });
+  await recordEvent(
+    ctx,
+    q,
+    REVIEW_EVENT[action],
+    {
+      from: before.status,
+      to: q.status,
+      comment: comment ?? null,
+      meta: reportsResolved ? { reportsResolved } : null,
+    },
+    t,
+  );
   return ['approve', 'retire', 'restore'].includes(action);
 };
 
@@ -595,6 +717,13 @@ export const createReport = async (ctx: Ctx, id: string, body: CreateReportBody)
       { reportId: report.id, reason: body.reason },
       { transaction: t },
     );
+    await recordEvent(
+      ctx,
+      q,
+      'reported',
+      { comment: body.details ?? null, meta: { reportId: report.id, reason: body.reason } },
+      t,
+    );
     return toReportDto(report);
   });
 };
@@ -614,7 +743,10 @@ export const resolveReport = async (
     if (!canWrite(q, actor)) throw forbidden('This question belongs to the shared bank or another school');
     if (report.status !== 'open') throw conflict(`This report is already ${report.status}`);
 
-    await report.update({ status: body.status, resolvedBy: ctx.userId }, { transaction: t });
+    await report.update(
+      { status: body.status, resolvedBy: ctx.userId, resolvedAt: new Date() },
+      { transaction: t },
+    );
     await audit.record(
       ctx,
       `question.report_${body.status}`,
@@ -623,6 +755,16 @@ export const resolveReport = async (
       { status: 'open' },
       { status: body.status, comment: body.comment ?? null },
       { transaction: t },
+    );
+    await recordEvent(
+      ctx,
+      q,
+      body.status === 'resolved' ? 'report_resolved' : 'report_dismissed',
+      {
+        comment: body.comment ?? null,
+        meta: { reportId: report.id, reason: report.reason, reportedBy: report.reportedBy },
+      },
+      t,
     );
     // TODO(notifications): tell the reporter (US-3.5) once in-app notifications exist.
     return toReportDto(report);
@@ -641,22 +783,41 @@ export const reviewQueue = async (ctx: Ctx, query: ReviewQueueQuery) => {
       s,
     ]),
   );
+  const rootOf = (id: string) => {
+    const q = questions.get(id);
+    return q ? (q.rootQuestionId ?? q.id) : id;
+  };
+  const latest = await repo.latestEventsByRoots([...new Set(page.map((r) => rootOf(r.id)))]);
+  const actorIds = [...new Set([...latest.values()].map((e) => e.actor_id).filter((x): x is string => !!x))];
+  const names = actorIds.length ? await identity.getUserNames(actorIds) : new Map<string, string>();
   const items = page
     .filter((r) => summaries.has(r.id))
-    .map((r) => ({
-      ...summaries.get(r.id)!,
-      reasons: [
-        ...(r.needs_review ? (['needs_review'] as const) : []),
-        ...(r.reported ? (['reported'] as const) : []),
-      ],
-    }));
+    .map((r) => {
+      const e = latest.get(rootOf(r.id));
+      // reporters stay anonymous in the queue, as in the history for non-admins
+      const showActor = e && e.actor_id && e.event !== 'reported';
+      return {
+        ...summaries.get(r.id)!,
+        reasons: [
+          ...(r.needs_review ? (['needs_review'] as const) : []),
+          ...(r.teacher_submitted ? (['teacher_submitted'] as const) : []),
+          ...(r.reported ? (['reported'] as const) : []),
+        ],
+        enteredQueueAt: new Date(r.entered_at).toISOString(),
+        lastEvent: e
+          ? {
+              event: e.event,
+              actorName: showActor ? (names.get(e.actor_id!) ?? null) : null,
+              actorKind: e.actor_kind,
+              createdAt: new Date(e.created_at).toISOString(),
+            }
+          : null,
+      };
+    });
   const last = page[page.length - 1];
   return {
     items,
-    nextCursor:
-      rows.length > query.limit && last
-        ? encodeCursor({ c: new Date(last.created_at).toISOString(), i: last.id })
-        : null,
+    nextCursor: rows.length > query.limit && last ? encodeCursor({ c: last.entered_key, i: last.id }) : null,
   };
 };
 
@@ -760,6 +921,17 @@ export const insertGeneratedBatch = async (ctx: Ctx, jobId: string, items: Gener
             sp,
           );
           await repo.createOptions(optionRows(id, options), sp);
+          await recordEvent(
+            ctx,
+            { id, rootQuestionId: id, ownerTenantId: null },
+            'generated',
+            {
+              to: 'generated',
+              actorKind: 'ai',
+              meta: { generationJobId: jobId, model: item.aiModel ?? null },
+            },
+            sp,
+          );
         });
       } catch (err) {
         if (err instanceof UniqueConstraintError) {
@@ -802,7 +974,72 @@ export const setVerification = async (
     await audit.record(null, 'question.verification', 'question', q.id, before, snapshot(q), {
       transaction: t,
     });
+    await recordEvent(
+      null,
+      q,
+      'ai_verified',
+      { from: before.status, to: q.status, actorKind: 'ai', meta: verificationSummary(verification) },
+      t,
+    );
   });
+};
+
+/**
+ * System-only (admin exact-N jobs): publish an `auto_verified` AI question straight away and label
+ * it "AI-verified" by `verifierModel`. Returns false (and changes nothing) if the question is no
+ * longer auto_verified, e.g. an admin already acted on it.
+ */
+export const publishAiVerified = async (questionId: string, verifierModel: string): Promise<boolean> => {
+  let done = false;
+  let bucket: ReturnType<typeof bucketOf> | null = null;
+  await sequelize.transaction(async (t) => {
+    const q = await repo.findById(questionId, t, true);
+    if (!q || q.status !== 'auto_verified') return;
+    const before = snapshot(q);
+    await q.update(
+      {
+        status: 'published',
+        verifiedVia: 'ai',
+        verifiedModel: verifierModel,
+        approvedBy: null,
+        approvedAt: new Date(),
+      },
+      { transaction: t },
+    );
+    await audit.record(null, 'question.ai_publish', 'question', q.id, before, snapshot(q), {
+      transaction: t,
+    });
+    await recordEvent(
+      null,
+      q,
+      'ai_published',
+      { from: before.status, to: q.status, actorKind: 'ai', meta: { model: verifierModel } },
+      t,
+    );
+    bucket = bucketOf(q);
+    done = true;
+  });
+  if (bucket) await afterCommit(() => generation.invalidatePoolCache(bucket!));
+  return done;
+};
+
+/** System-only: a question's stored verification JSON, or null. */
+export const getVerification = async (questionId: string) =>
+  ((await repo.findById(questionId))?.verification ?? null) as Record<string, unknown> | null;
+
+// ---- question papers (papers module) ----
+/** Random published question ids for a paper row (shared bank + the tenant's own). */
+export const pickForPaper = (bucket: BucketKey, tenantId: string, excludeIds: string[], n: number) =>
+  repo.pickPublished(bucket, tenantId, excludeIds, n);
+
+/** Which of these question ids are still published and usable by the tenant. */
+export const stillPublished = (ids: string[], tenantId: string) => repo.stillPublished(ids, tenantId);
+
+/** Question summaries (with answer key) by id, in the given order; missing ids are skipped. */
+export const summariesByIds = async (ids: string[]): Promise<QuestionSummaryDto[]> => {
+  const rows = await repo.findByIds(ids);
+  const byId = new Map(rows.map((q) => [q.id, q]));
+  return summarize(ids.map((id) => byId.get(id)).filter((q): q is Question => !!q));
 };
 
 /** Live question with this content hash, or null (system use: no scope applied). */
@@ -881,8 +1118,8 @@ export const listUnverified = (stuckBefore: Date, limit = 500) => repo.unverifie
 export const listByJob = (jobId: string, status: QuestionStatus) => repo.idsByJobSystem(jobId, status);
 
 /**
- * System-only: `{ total, flagged }` = questions a generation job saved so far, and how many of
- * them its verifier flagged. The generate worker uses it to rebuild the job's counters when a
+ * System-only: `{ total, flagged, published }` = questions a generation job saved so far, how many
+ * of them its verifier flagged, and how many were published as AI-verified (exact jobs). The generate worker uses it to rebuild the job's counters when a
  * run resumes after a crash (see processors/generate.ts, step 4).
  */
 export const jobQuestionStats = (jobId: string) => repo.jobStatsSystem(jobId);

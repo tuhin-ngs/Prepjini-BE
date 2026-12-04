@@ -64,17 +64,19 @@ describe('visibility and write scope', () => {
 describe('review transitions (spec §6.7)', () => {
   const ok = (r: ReturnType<typeof decideReview>) => (r.ok ? r.to : r.kind);
 
-  it('approve: teacher only auto_verified; admin also needs_review', () => {
-    expect(ok(decideReview('approve', q({ status: 'auto_verified' }), teacher))).toBe('published');
+  it('approve: admins only (auto_verified or needs_review); teachers never publish', () => {
+    expect(ok(decideReview('approve', q({ status: 'auto_verified' }), teacher))).toBe('forbidden');
     expect(ok(decideReview('approve', q({ status: 'needs_review' }), teacher))).toBe('forbidden');
+    expect(ok(decideReview('approve', q({ status: 'auto_verified' }), admin))).toBe('published');
     expect(ok(decideReview('approve', q({ status: 'needs_review' }), admin))).toBe('published');
     expect(ok(decideReview('approve', q({ status: 'generated' }), admin))).toBe('conflict');
     expect(ok(decideReview('approve', q({ status: 'published' }), admin))).toBe('conflict');
   });
 
-  it('reject from generated / auto_verified / needs_review only', () => {
+  it('reject (admins only) from generated / auto_verified / needs_review only', () => {
     for (const status of ['generated', 'auto_verified', 'needs_review'] as const) {
-      expect(ok(decideReview('reject', q({ status }), teacher))).toBe('rejected');
+      expect(ok(decideReview('reject', q({ status }), admin))).toBe('rejected');
+      expect(ok(decideReview('reject', q({ status }), teacher))).toBe('forbidden');
     }
     expect(ok(decideReview('reject', q({ status: 'published' }), admin))).toBe('conflict');
   });

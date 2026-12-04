@@ -76,15 +76,15 @@ export const decideReview = (
   const admin = isAdmin(a);
 
   switch (action) {
+    // Only admins publish. A teacher's own question (auto_verified or needs_review) always waits
+    // for an admin; the AI verdict is only a hint for that admin.
     case 'approve':
-      if (q.status === 'auto_verified') return { ok: true, to: 'published' };
-      if (q.status === 'needs_review')
-        return admin
-          ? { ok: true, to: 'published' }
-          : deny('Only content admins can publish needs-review questions');
+      if (!admin) return deny('Only content admins can publish questions');
+      if (q.status === 'auto_verified' || q.status === 'needs_review') return { ok: true, to: 'published' };
       return conflict(`A ${q.status} question cannot be approved`);
 
     case 'reject':
+      if (!admin) return deny('Only content admins can reject questions');
       if (['generated', 'auto_verified', 'needs_review'].includes(q.status))
         return { ok: true, to: 'rejected' };
       return conflict(`A ${q.status} question cannot be rejected`);

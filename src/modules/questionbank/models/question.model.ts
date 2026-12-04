@@ -12,10 +12,12 @@ import {
   LANGUAGES,
   QUESTION_SOURCES,
   QUESTION_STATUSES,
+  VERIFIED_VIA,
   type BloomLevel,
   type Language,
   type QuestionSource,
   type QuestionStatus,
+  type VerifiedVia,
 } from '../../../shared/enums';
 
 /**
@@ -51,6 +53,14 @@ export class Question extends Model<InferAttributes<Question>, InferCreationAttr
   declare createdBy: CreationOptional<string | null>;
   declare approvedBy: CreationOptional<string | null>;
   declare approvedAt: CreationOptional<Date | null>;
+  /**
+   * How the question got published: 'ai' = the AI verifier agreed (admin exact-N generation;
+   * `verifiedModel` names the verifier model, approvedBy stays null); 'human' = a person approved
+   * it (approvedBy / approvedAt say who and when). Null while unpublished.
+   */
+  declare verifiedVia: CreationOptional<VerifiedVia | null>;
+  /** Verifier model id when verifiedVia = 'ai', else null. */
+  declare verifiedModel: CreationOptional<string | null>;
   declare retiredReason: CreationOptional<string | null>;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
@@ -101,6 +111,12 @@ Question.init(
     createdBy: fk('users', { allowNull: true }),
     approvedBy: fk('users', { allowNull: true }),
     approvedAt: { type: DataTypes.DATE, allowNull: true },
+    verifiedVia: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      validate: { isIn: [VERIFIED_VIA as unknown as string[]] },
+    },
+    verifiedModel: { type: DataTypes.TEXT, allowNull: true },
     retiredReason: { type: DataTypes.TEXT, allowNull: true },
     createdAt: timestampNow(),
     updatedAt: timestampNow(),

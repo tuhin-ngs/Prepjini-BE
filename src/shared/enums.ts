@@ -48,6 +48,26 @@ export const QUESTION_STATUSES = [
 ] as const;
 export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
 
+/** Question paper: draft (being built) or ready (every row has its questions). */
+export const PAPER_STATUSES = ['draft', 'ready'] as const;
+export type PaperStatus = (typeof PAPER_STATUSES)[number];
+
+/** A teacher's request for more questions in one bucket (requests module). */
+export const QUESTION_REQUEST_STATUSES = [
+  'pending',
+  'generating',
+  'fulfilled',
+  'partially_fulfilled',
+  'rejected',
+] as const;
+export type QuestionRequestStatus = (typeof QUESTION_REQUEST_STATUSES)[number];
+/** Requests that are still open (a teacher may not open a second one for the same bucket). */
+export const OPEN_REQUEST_STATUSES = ['pending', 'generating'] as const;
+
+/** How a published question was verified: by the AI verifier, or approved by a person. */
+export const VERIFIED_VIA = ['ai', 'human'] as const;
+export type VerifiedVia = (typeof VERIFIED_VIA)[number];
+
 export const REVIEW_ACTIONS = ['approve', 'reject', 'edit', 'admin_verify', 'retire', 'restore'] as const;
 export type ReviewAction = (typeof REVIEW_ACTIONS)[number];
 
@@ -64,6 +84,29 @@ export type ReportReason = (typeof REPORT_REASONS)[number];
 
 export const REPORT_STATUSES = ['open', 'resolved', 'dismissed'] as const;
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
+/** One row in question_events: a step in a question's lifecycle (history timeline). */
+export const QUESTION_EVENTS = [
+  'created',
+  'generated',
+  'ai_verified',
+  'ai_published',
+  'edited',
+  'new_version',
+  'approved',
+  'rejected',
+  'admin_verified',
+  'retired',
+  'restored',
+  'reported',
+  'report_resolved',
+  'report_dismissed',
+] as const;
+export type QuestionEventType = (typeof QUESTION_EVENTS)[number];
+
+/** Who caused a question event: a person, the AI pipeline, or the system (e.g. backfill). */
+export const EVENT_ACTOR_KINDS = ['user', 'ai', 'system'] as const;
+export type EventActorKind = (typeof EVENT_ACTOR_KINDS)[number];
 
 export const CONTENT_FORMATS = ['md_katex_v1'] as const;
 

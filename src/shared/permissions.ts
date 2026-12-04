@@ -15,17 +15,21 @@ export const CAPABILITIES = [
   'taxonomy.manage', // create / edit / archive nodes
   'taxonomy.propose', // propose a missing node
   // AI generation
-  'ai.generate', // trigger generation for a bucket (teacher: within quota)
+  'ai.generate', // trigger generation for a bucket (admins only)
   'ai.seed', // bulk seed jobs
   // question bank
   'question.author', // author or import
-  'question.approve', // approve (teacher: auto_verified only, enforced in service)
+  'question.approve', // approve / reject (admins only)
   'question.admin_verify',
   'question.review_queue', // needs-review / reported / auto-flagged queue
   'question.retire', // teacher: own drafts only, enforced in service
   'question.edit_published', // creates a new version
   'question.report',
   'question.view_bank', // browse/search with answers visible
+  // question papers & shortage requests
+  'paper.manage', // build question papers from the published bank (own papers; admins: all)
+  'request.create', // ask an admin for more questions in a bucket
+  'request.manage', // see / fulfil / reject question requests
   // classes & assignments
   'class.manage', // teacher: own classes
   'assignment.manage', // teacher: own assignments
@@ -67,24 +71,27 @@ export const ROLE_CAPABILITIES: Record<Role, readonly Capability[]> = {
     'question.edit_published',
     'question.report',
     'question.view_bank',
+    'paper.manage',
+    'request.manage',
     'practice.preview',
     'analytics.view_questions',
     'admin.ai_usage_all',
   ],
+  // Teachers never call AI and never publish: they author (admin approves), build papers from the
+  // published bank, and request more questions from an admin when a bucket is short.
   teacher: [
     'taxonomy.propose',
-    'ai.generate',
     'question.author',
-    'question.approve',
     'question.retire',
     'question.report',
     'question.view_bank',
+    'paper.manage',
+    'request.create',
     'class.manage',
     'assignment.manage',
     'assignment.preview',
     'practice.preview',
     'analytics.view_own_classes',
-    'admin.ai_usage_own',
   ],
   student: ['question.report', 'assignment.take', 'practice.use', 'analytics.view_own'],
 };
