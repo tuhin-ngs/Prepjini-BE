@@ -42,7 +42,7 @@ export class GenerationJob extends Model<
   declare language: Language;
   /** Bucket part 3: 1, 2 or 3. */
   declare difficulty: number;
-  /** 'on_demand' (a user needs questions now) or 'seed' (admin pre-fills the bank). */
+  /** 'on_demand' (bank shortfall), 'seed' (admin pre-fills the bank) or 'exact' (admin: exactly N new). */
   declare kind: GenerationJobKind;
   /** Questions the user asked for (the request's `count`). */
   declare requestedCount: number;
@@ -56,6 +56,15 @@ export class GenerationJob extends Model<
   declare acceptedCount: CreationOptional<number>;
   /** Saved items that got needs_review from verification. Default 0. */
   declare flaggedCount: CreationOptional<number>;
+  /** exact jobs: AI-verified items published straight away. Default 0. */
+  declare publishedCount: CreationOptional<number>;
+  /**
+   * exact jobs only. false = stop after N questions are saved (passed or not);
+   * true = keep generating until N are AI-verified (failed ones still go to review). Default false.
+   */
+  declare untilVerified: CreationOptional<boolean>;
+  /** The teacher's question request this job fulfils (requests module), else null. */
+  declare requestId: CreationOptional<string | null>;
   /** queued | running | paused | completed | partially_completed | failed | cancelled. */
   declare status: GenerationJobStatus;
   /** Version of the generation prompt the job uses. */
@@ -99,6 +108,9 @@ GenerationJob.init(
     producedCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     acceptedCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     flaggedCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+    publishedCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+    untilVerified: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+    requestId: { type: DataTypes.UUID, allowNull: true },
     status: {
       type: DataTypes.TEXT,
       allowNull: false,

@@ -18,6 +18,9 @@ import { AuditLog } from '../modules/admin/models/auditLog.model';
 import { GenerationJob } from '../modules/generation/models/generationJob.model';
 import { AiUsageLedger } from '../modules/generation/models/aiUsageLedger.model';
 import { AppSetting } from '../modules/generation/models/appSetting.model';
+// Question papers (built from the bank) and teachers' requests for more questions.
+import { QuestionPaper, QuestionPaperItem, QuestionPaperRow } from '../modules/papers/models/paper.model';
+import { QuestionRequest } from '../modules/requests/models/questionRequest.model';
 
 /**
  * Every model, so sync() creates its table. A NEW model (e.g. the AI dev's GenerationJob) must
@@ -37,6 +40,10 @@ export const models = {
   GenerationJob,
   AiUsageLedger,
   AppSetting,
+  QuestionPaper,
+  QuestionPaperRow,
+  QuestionPaperItem,
+  QuestionRequest,
 };
 
 // ---- Associations live in ONE place; models never import each other. ----

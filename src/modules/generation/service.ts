@@ -13,6 +13,8 @@ import * as identity from '../identity/service';
 // questionbank/service also imports this module (a cycle). Safe: only namespace objects are
 // imported and their functions are called at runtime, never while modules are still loading.
 import * as questionbank from '../questionbank/service';
+// requests/service also imports this module (a cycle); same rule as questionbank above.
+import * as requests from '../requests/service';
 import * as taxonomy from '../taxonomy/service';
 import { PROMPT_VERSION } from '../../ai';
 import { checkBudget, spentToday } from './budget';
@@ -173,6 +175,9 @@ export const toJobDto = (j: GenerationJob): GenerationJobDto => ({
   producedCount: j.producedCount,
   acceptedCount: j.acceptedCount,
   flaggedCount: j.flaggedCount,
+  publishedCount: j.publishedCount ?? 0,
+  untilVerified: j.untilVerified ?? false,
+  requestId: j.requestId ?? null,
   rejectionCounts: j.rejectionCounts ?? {},
   costUsd: toNumber(j.costUsdMicros) / 1e6,
   error: j.error ?? null,
@@ -312,8 +317,13 @@ export const planGeneration = async (
   body: PlanBody,
   opts: { dryRun: boolean },
 ): Promise<PlanResultDto> => {
-  if (body.kind === 'seed' && !can(ctx.role, 'ai.seed'))
-    throw forbidden('Only content admins can run seed jobs');
+  if ((body.kind === 'seed' || body.kind === 'exact') && !can(ctx.role, 'ai.seed'))
+    throw forbidden('Only content admins can run seed or exact jobs');
+  if (body.kind !== 'exact' && (body.untilVerified || body.requestId))
+    throw validationFailed('untilVerified and requestId are only for exact jobs');
+  const exact = body.kind === 'exact';
+  // a linked request must still be open (pending); checked before any AI spend
+  if (body.requestId) await requests.assertCanFulfil(body.requestId);
   const sub = await taxonomy.assertActiveSubtopic(body.subtopicId);
   if (!sub.languages.includes(body.language)) {
     throw validationFailed('This subtopic is not offered in that language', [
@@ -340,6 +350,12 @@ export const planGeneration = async (
   if (gap.action === 'use_bank') return { ...gap, dryRun: opts.dryRun }; // NO AI call, no job
 
   const existing = await repo.findActiveJob(bucket);
+  // An exact job asks for its own N: attaching to another job would give the admin a different
+  // number, so refuse and point at the running job instead.
+  if (existing && exact)
+    throw conflict('A generation job for these questions is already running; wait for it to finish', {
+      jobId: existing.id,
+    });
   if (existing) return { ...attach(existing, existing.id, available, gap.needed), dryRun: opts.dryRun };
 
   await checkBudget(ctx, s, gap.target);
@@ -353,6 +369,10 @@ export const planGeneration = async (
     // step 6: another request holds the lock; attach to its job instead of starting a second one
     const holder = await redis.get(lockKey(bucket));
     const job = holder ? await waitForJob(holder) : await repo.findActiveJob(bucket);
+    if (exact && (job || holder))
+      throw conflict('A generation job for these questions is already running; wait for it to finish', {
+        jobId: job?.id ?? holder,
+      });
     if (job || holder) return attach(job, job?.id ?? holder!, available, gap.needed);
     throw conflict('Another request is starting a job for these questions; please try again');
   }
@@ -371,16 +391,23 @@ export const planGeneration = async (
     targetCount: gap.target,
     status: 'queued',
     promptVersion: PROMPT_VERSION,
+    untilVerified: exact && body.untilVerified,
+    requestId: body.requestId ?? null,
   });
   if (!job) {
     // the partial unique index (final guard) says another job won
     await releaseLock(bucket, jobId);
     const winner = await repo.findActiveJob(bucket);
+    if (winner && exact)
+      throw conflict('A generation job for these questions is already running; wait for it to finish', {
+        jobId: winner.id,
+      });
     if (winner) return attach(winner, winner.id, available, gap.needed);
     throw conflict('Another request is starting a job for these questions; please try again');
   }
 
   await audit.record(ctx, 'generation.job_create', 'generation_job', job.id, null, toJobDto(job));
+  if (body.requestId) await requests.markGenerating(ctx, body.requestId, job.id);
   // BullMQ jobId = DB id → enqueueing twice is a no-op. Seed jobs wait behind teacher jobs.
   await getQueue(QUEUE_NAMES.generation).add(
     'generate',
@@ -397,6 +424,9 @@ export const planGeneration = async (
     dryRun: false,
   };
 };
+
+/** System use (requests module): the raw job row, or null. */
+export const findJobRow = (id: string) => repo.findJob(id);
 
 /** GET /generation/jobs/:id: any user who may generate can follow a job (they attach to it). */
 export const getJob = async (_ctx: Ctx, id: string): Promise<GenerationJobDto> => {
@@ -431,6 +461,7 @@ export const cancelJob = async (ctx: Ctx, id: string): Promise<GenerationJobDto>
   const after = toJobDto((await repo.findJob(id))!);
   await audit.record(ctx, 'generation.job_cancel', 'generation_job', id, before, after);
   await publishProgress(after);
+  await requests.onJobFinished(id);
   return after;
 };
 

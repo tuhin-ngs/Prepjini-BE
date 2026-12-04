@@ -45,6 +45,10 @@ export const findUserNamesGlobal = async (ids: string[]) => {
  * No tenant filter on purpose, so never use it for tenant-facing features. Users without an
  * email are dropped.
  */
+/** A user's email by id across all tenants, or null. */
+export const findUserEmailGlobal = async (id: string) =>
+  (await User.findByPk(id, { attributes: ['email'] }))?.email ?? null;
+
 export const findActiveEmailsByRole = async (role: Role) =>
   (await User.findAll({ where: { role, status: 'active' }, attributes: ['email'] }))
     .map((u) => u.email)

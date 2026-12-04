@@ -219,7 +219,9 @@ CREATE INDEX IF NOT EXISTS q_generation_job_idx ON questions (generation_job_id,
 -- so re-running is safe; to change a list, use a new constraint name, see the file header).
 SELECT pj_add_check('generation_jobs', 'generation_jobs_language_check', $c$language IN ('en','hi','sa')$c$);
 SELECT pj_add_check('generation_jobs', 'generation_jobs_difficulty_check', $c$difficulty BETWEEN 1 AND 3$c$);
-SELECT pj_add_check('generation_jobs', 'generation_jobs_kind_check', $c$kind IN ('on_demand','seed')$c$);
+-- v2 adds 'exact' (admin asks for exactly N questions); the old constraint is dropped first.
+ALTER TABLE generation_jobs DROP CONSTRAINT IF EXISTS generation_jobs_kind_check;
+SELECT pj_add_check('generation_jobs', 'generation_jobs_kind_check_v2', $c$kind IN ('on_demand','seed','exact')$c$);
 SELECT pj_add_check('generation_jobs', 'generation_jobs_status_check', $c$status IN ('queued','running','paused','completed','partially_completed','failed','cancelled')$c$);
 SELECT pj_add_check('generation_jobs', 'generation_jobs_counts_check', $c$requested_count > 0 AND target_count >= 0 AND available_count >= 0$c$);
 -- spec §5.4 + `paused` (a paused job keeps the bucket slot so others attach to it)
@@ -233,6 +235,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_active_job_per_bucket ON generation_jobs (
 -- per-user lookups (e.g. a teacher's jobs today for quota / concurrency) and lookups by status
 CREATE INDEX IF NOT EXISTS generation_jobs_requester_idx ON generation_jobs (requested_by, created_at DESC);
 CREATE INDEX IF NOT EXISTS generation_jobs_status_idx ON generation_jobs (status, created_at DESC);
+
+-- ---------- question papers (built from the published bank; papers module) ----------
+SELECT pj_add_check('question_papers', 'question_papers_status_check', $c$status IN ('draft','ready')$c$);
+SELECT pj_add_check('question_paper_rows', 'question_paper_rows_count_check', $c$count BETWEEN 1 AND 200$c$);
+SELECT pj_add_check('question_paper_rows', 'question_paper_rows_language_check', $c$language IN ('en','hi','sa')$c$);
+CREATE INDEX IF NOT EXISTS question_papers_owner_idx ON question_papers (created_by, updated_at DESC);
+CREATE INDEX IF NOT EXISTS question_paper_rows_paper_idx ON question_paper_rows (paper_id, position);
+CREATE INDEX IF NOT EXISTS question_paper_items_paper_idx ON question_paper_items (paper_id, row_id, position);
+CREATE UNIQUE INDEX IF NOT EXISTS question_paper_items_uq ON question_paper_items (paper_id, question_id);
+
+-- ---------- question_requests (teacher asks an admin for more questions) ----------
+SELECT pj_add_check('question_requests', 'question_requests_status_check', $c$status IN ('pending','generating','fulfilled','partially_fulfilled','rejected')$c$);
+SELECT pj_add_check('question_requests', 'question_requests_count_check', $c$requested_count BETWEEN 1 AND 200$c$);
+CREATE INDEX IF NOT EXISTS question_requests_status_idx ON question_requests (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS question_requests_requester_idx ON question_requests (requested_by, created_at DESC);
 
 -- ---------- ai_usage_ledger ----------
 -- One row per AI call (cost metering). Indexes: per tenant + time, by time (daily spend and the

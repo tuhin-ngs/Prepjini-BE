@@ -49,8 +49,12 @@ const app = createApp();
 const PASSWORD = 'Passw0rd!123';
 /** A supertest agent: like a browser, it keeps the login cookie between requests. */
 type Agent = ReturnType<typeof request.agent>;
-/** The test users. All are in the platform tenant except schoolTeacher (in the "School" tenant). */
-type Who = 'superAdmin' | 'admin' | 'teacher' | 'teacher2' | 'student' | 'schoolTeacher';
+/**
+ * The test users. All are in the platform tenant except schoolTeacher (in the "School" tenant).
+ * Only admins (superAdmin, admin, admin2) may plan / start / follow generation jobs; teachers never
+ * call AI (they request questions from an admin instead).
+ */
+type Who = 'superAdmin' | 'admin' | 'admin2' | 'teacher' | 'teacher2' | 'student' | 'schoolTeacher';
 /** One logged-in agent per user, filled in beforeAll. */
 const agents = {} as Record<Who, Agent>;
 /** Id + tenant id per user, filled in beforeAll. */
@@ -136,6 +140,7 @@ beforeAll(async () => {
   const list: [Who, string, string][] = [
     ['superAdmin', platformId, 'super_admin'],
     ['admin', platformId, 'content_admin'],
+    ['admin2', platformId, 'content_admin'],
     ['teacher', platformId, 'teacher'],
     ['teacher2', platformId, 'teacher'],
     ['student', platformId, 'student'],
@@ -194,12 +199,12 @@ afterAll(async () => {
 // Spec §6.4 / US-2.1: count the bank first; only start an AI job for the shortfall; many
 // requests for the same bucket share one job; budgets and quotas are checked before any AI call.
 describe('planner (spec §6.4, US-2.1)', () => {
-  // Scenario: bucket 0 has 12 published questions and a teacher asks for 10 (fixed paper).
+  // Scenario: bucket 0 has 12 published questions and an admin asks for 10 (fixed paper).
   // Expect: HTTP 200 with action 'use_bank'; no generation job and no ledger row exist, i.e. no
   // AI money is spent when the bank already has enough.
   it('enough published questions → use_bank: no job, no AI call (ledger unchanged)', async () => {
     await seedPublished(0, 12);
-    const res = await agents.teacher.post('/api/v1/generation/jobs').send(want(0, 10)).expect(200);
+    const res = await agents.admin.post('/api/v1/generation/jobs').send(want(0, 10)).expect(200);
     expect(res.body.payload).toMatchObject({ action: 'use_bank', available: 12, needed: 10 });
     expect(await GenerationJob.count()).toBe(0);
     expect(await AiUsageLedger.count()).toBe(0);
@@ -211,7 +216,7 @@ describe('planner (spec §6.4, US-2.1)', () => {
   // Expect: action 'generating', needed 20, shortfall 8 rounded up to MIN_BATCH → target 10,
   // dryRun true, and still no job in the DB.
   it('random_per_student doubles the need; dry run creates nothing', async () => {
-    const res = await agents.teacher
+    const res = await agents.admin
       .post('/api/v1/generation/plan')
       .send(want(0, 10, { mode: 'random_per_student' }))
       .expect(200);
@@ -228,17 +233,17 @@ describe('planner (spec §6.4, US-2.1)', () => {
   // Scenario (spec §6.4 race condition): 20 requests for the same empty bucket 1 arrive at the
   // same time. Without the Redis lock + the one-active-job DB index, several jobs could start
   // and we would pay for the same questions many times.
-  // Steps: fire 20 POSTs in parallel, rotating over 4 users (5 each), so no user hits the
-  // 10-requests-per-minute rate limit.
+  // Steps: fire 20 POSTs in parallel, rotating over the 3 admin users (at most 7 each), so no user
+  // hits the 10-requests-per-minute rate limit.
   // Expect: exactly ONE request creates the job (HTTP 201) and the other 19 attach to it
   // (HTTP 200, action 'attach') → statuses are 19 × 200 + 1 × 201. Only one job row exists for
   // the bucket, all 20 responses carry its id, and its target is 10 (not 20 × 10).
   // (This job is run later by the generate-processor test.)
   it('20 parallel requests for one bucket → exactly one job; the rest attach to it', async () => {
-    const who: Who[] = ['teacher', 'teacher2', 'admin', 'superAdmin'];
+    const who: Who[] = ['admin', 'admin2', 'superAdmin'];
     const results = await Promise.all(
       Array.from({ length: 20 }, (_, i) =>
-        agents[who[i % 4]!].post('/api/v1/generation/jobs').send(want(1, 10)),
+        agents[who[i % who.length]!].post('/api/v1/generation/jobs').send(want(1, 10)),
       ),
     );
     expect(results.map((r) => r.status).sort()).toEqual([...Array(19).fill(200), 201].sort());
@@ -249,19 +254,18 @@ describe('planner (spec §6.4, US-2.1)', () => {
     expect(jobs[0]!.targetCount).toBe(10);
   });
 
-  // Scenario: a super admin gives teacher2 a personal daily quota of 5 questions; teacher2 then
-  // asks for 10 in empty bucket 2.
-  // Expect: HTTP 429 RATE_LIMITED with reason 'teacher_quota' and the quota (5); no job is
-  // created. Finally the override is removed so later tests are not affected.
-  it('a teacher over their daily quota gets 429 teacher_quota and no job', async () => {
-    await agents.superAdmin
-      .put('/api/v1/admin/settings')
-      .send({ quotaOverrides: { [users.teacher2.id]: 5 } })
-      .expect(200);
-    const res = await agents.teacher2.post('/api/v1/generation/jobs').send(want(2, 10)).expect(429);
-    expect(res.body).toMatchObject({ code: 'RATE_LIMITED', details: { reason: 'teacher_quota', quota: 5 } });
+  // Scenario: teachers no longer call AI at all (no ai.generate); they ask an admin through a
+  // question request instead.
+  // Expect: 403 on both the dry-run plan and the job endpoint, for any job kind; no job created.
+  it('teachers cannot call /generation/plan or /generation/jobs (403) and no job is created', async () => {
+    await agents.teacher.post('/api/v1/generation/plan').send(want(2, 10)).expect(403);
+    await agents.teacher.post('/api/v1/generation/jobs').send(want(2, 10)).expect(403);
+    await agents.teacher2
+      .post('/api/v1/generation/jobs')
+      .send(want(2, 5, { kind: 'exact' }))
+      .expect(403);
+    await agents.schoolTeacher.post('/api/v1/generation/jobs').send(want(2, 10)).expect(403);
     expect(await GenerationJob.count({ where: { subtopicId: subs[2] } })).toBe(0);
-    await agents.superAdmin.put('/api/v1/admin/settings').send({ quotaOverrides: {} }).expect(200);
   });
 
   // Scenario: the platform's daily AI budget is already spent. We fake that by inserting one
@@ -281,7 +285,7 @@ describe('planner (spec §6.4, US-2.1)', () => {
       latencyMs: 1,
       success: true,
     });
-    const res = await agents.teacher.post('/api/v1/generation/jobs').send(want(2, 10)).expect(402);
+    const res = await agents.admin.post('/api/v1/generation/jobs').send(want(2, 10)).expect(402);
     expect(res.body).toMatchObject({ code: 'BUDGET_EXCEEDED', details: { reason: 'platform_budget' } });
     expect(await GenerationJob.count({ where: { subtopicId: subs[2] } })).toBe(0);
     await row.destroy();
@@ -292,7 +296,7 @@ describe('planner (spec §6.4, US-2.1)', () => {
   // subtopic that only offers en + hi is rejected as bad input (400) before any AI call.
   it('students cannot generate; unknown language for the subtopic is rejected', async () => {
     await agents.student.post('/api/v1/generation/plan').send(want(2, 5)).expect(403);
-    await agents.teacher
+    await agents.admin
       .post('/api/v1/generation/plan')
       .send({ ...want(2, 5), language: 'sa' })
       .expect(400);
@@ -314,7 +318,7 @@ describe('generate processor (spec §6.5, US-2.2–2.4)', () => {
   //  - ledger: 1 generate call, 1 embed call (one call for the whole batch), 10 verify calls
   //    (one per question);
   //  - the Redis bucket lock is released (another job can start later);
-  //  - teacher2, who only ATTACHED to this job, can read it and sees the same numbers.
+  //  - admin2, who only ATTACHED to this job, can read it and sees the same numbers.
   it('runs the job: checks, embeddings, verification, ledger, counters; wrong keys are flagged', async () => {
     const job = (await GenerationJob.findOne({ where: { subtopicId: subs[1] } }))!;
     expect(await runGenerationJob(job.id, { ...fakeRun, fake: { wrongKeyEvery: 3 } })).toBe('completed');
@@ -348,7 +352,7 @@ describe('generate processor (spec §6.5, US-2.2–2.4)', () => {
     expect(purposes.filter((r) => r.purpose === 'verify')).toHaveLength(10);
     expect(await redis.get(lockKey(bucket(1)))).toBeNull();
 
-    const res = await agents.teacher2.get(`/api/v1/generation/jobs/${job.id}`).expect(200);
+    const res = await agents.admin2.get(`/api/v1/generation/jobs/${job.id}`).expect(200);
     expect(res.body.payload).toMatchObject({ status: 'completed', acceptedCount: 10, flaggedCount: 3 });
   });
 
@@ -434,7 +438,7 @@ describe('generate processor (spec §6.5, US-2.2–2.4)', () => {
     expect(job.resumeAt!.getTime()).toBeGreaterThan(Date.now());
     // a paused job still owns the bucket: a new request attaches instead of starting another
     await row.destroy();
-    const again = await agents.teacher.post('/api/v1/generation/jobs').send(want(4, 10)).expect(200);
+    const again = await agents.admin2.post('/api/v1/generation/jobs').send(want(4, 10)).expect(200);
     expect(again.body.payload).toMatchObject({ action: 'attach', jobId });
     // before resumeAt the delayed run is a no-op; after it, the job finishes
     expect(await runGenerationJob(jobId, fakeRun)).toBe('skipped');
@@ -514,24 +518,30 @@ describe('generate processor (spec §6.5, US-2.2–2.4)', () => {
 });
 
 describe('cancel', () => {
-  // Scenario: teacher starts a job for bucket 6.
-  // Expect: another teacher (teacher2) cannot cancel it (403); the owner can (200, status
-  // 'cancelled'); cancelling again is a conflict (409, already finished); running the cancelled
-  // job does nothing ('skipped', no AI spend); the Redis bucket lock is gone, so a new request
-  // starts a NEW job (201, different id); and exactly one 'generation.job_cancel' audit entry
-  // was written for the cancelled job.
-  it('owner or admin only; cancelled jobs do not run; the bucket is free again', async () => {
-    const res = await agents.teacher.post('/api/v1/generation/jobs').send(want(6, 10)).expect(201);
+  // Scenario: an admin starts a job for bucket 6 (only admins can generate now).
+  // Expect: a teacher cannot cancel it (403: no generation access at all); the owner admin can
+  // (200, status 'cancelled'); cancelling again, even by another admin, is a conflict (409,
+  // already finished); running the cancelled job does nothing ('skipped', no AI spend); the Redis
+  // bucket lock is gone, so a new request starts a NEW job (201, different id); and exactly one
+  // 'generation.job_cancel' audit entry was written for the cancelled job. Finally another admin
+  // (admin2, not the owner) cancels that second job: admins may cancel any job.
+  it('owner admin can cancel, teachers cannot; cancelled jobs do not run; the bucket is free again', async () => {
+    const res = await agents.admin.post('/api/v1/generation/jobs').send(want(6, 10)).expect(201);
     const jobId = res.body.payload.jobId as string;
-    await agents.teacher2.post(`/api/v1/generation/jobs/${jobId}/cancel`).expect(403);
-    const c = await agents.teacher.post(`/api/v1/generation/jobs/${jobId}/cancel`).expect(200);
+    await agents.teacher.post(`/api/v1/generation/jobs/${jobId}/cancel`).expect(403);
+    const c = await agents.admin.post(`/api/v1/generation/jobs/${jobId}/cancel`).expect(200);
     expect(c.body.payload.status).toBe('cancelled');
-    await agents.teacher.post(`/api/v1/generation/jobs/${jobId}/cancel`).expect(409);
+    await agents.admin.post(`/api/v1/generation/jobs/${jobId}/cancel`).expect(409);
+    await agents.admin2.post(`/api/v1/generation/jobs/${jobId}/cancel`).expect(409);
     expect(await runGenerationJob(jobId, fakeRun)).toBe('skipped');
     expect(await redis.get(lockKey(bucket(6)))).toBeNull();
-    const again = await agents.teacher.post('/api/v1/generation/jobs').send(want(6, 10)).expect(201);
+    const again = await agents.admin.post('/api/v1/generation/jobs').send(want(6, 10)).expect(201);
     expect(again.body.payload.jobId).not.toBe(jobId);
     expect(await AuditLog.count({ where: { action: 'generation.job_cancel', entityId: jobId } })).toBe(1);
+    const other = await agents.admin2
+      .post(`/api/v1/generation/jobs/${again.body.payload.jobId}/cancel`)
+      .expect(200);
+    expect(other.body.payload.status).toBe('cancelled');
   });
 });
 
@@ -626,7 +636,7 @@ describe('SSE progress (GET /generation/jobs/:id/events)', () => {
   // 'end' event, and the server closes the stream (otherwise this request would hang).
   it('finished job: one progress event, then end, then the stream closes', async () => {
     const job = (await GenerationJob.findOne({ where: { subtopicId: subs[1] } }))!;
-    const res = await agents.teacher
+    const res = await agents.admin2
       .get(`/api/v1/generation/jobs/${job.id}/events`)
       .buffer(true)
       .parse((r, cb) => {
@@ -672,9 +682,8 @@ describe('admin: AI usage + settings (US-2.6, US-10.1)', () => {
   // Scenario (US-2.6 AI usage report), using the ledger rows and jobs from the earlier tests.
   // Expect: a content admin sees scope 'all', with spend split by purpose (embed, generate,
   // verify), an acceptance rate > 0 and a verification-mismatch rate > 0 (the wrong keys
-  // flagged earlier). A teacher sees only scope 'own' and no per-user breakdown (byUser empty).
-  // A student is refused (403).
-  it('admins see all spend by purpose and rates; teachers see their own; students are refused', async () => {
+  // flagged earlier). Teachers never call AI any more, so they (and students) are refused (403).
+  it('admins see all spend by purpose and rates; teachers and students are refused', async () => {
     const all = await agents.admin.get('/api/v1/admin/ai-usage').expect(200);
     expect(all.body.payload.scope).toBe('all');
     expect(all.body.payload.byPurpose.map((r: { key: string }) => r.key).sort()).toEqual([
@@ -684,9 +693,7 @@ describe('admin: AI usage + settings (US-2.6, US-10.1)', () => {
     ]);
     expect(all.body.payload.acceptanceRate).toBeGreaterThan(0);
     expect(all.body.payload.verificationMismatchRate).toBeGreaterThan(0);
-    const own = await agents.teacher.get('/api/v1/admin/ai-usage').expect(200);
-    expect(own.body.payload.scope).toBe('own');
-    expect(own.body.payload.byUser).toEqual([]);
+    await agents.teacher.get('/api/v1/admin/ai-usage').expect(403);
     await agents.student.get('/api/v1/admin/ai-usage').expect(403);
   });
 

@@ -115,6 +115,17 @@ export const platformTenantId = async (): Promise<string> => (await repo.getPlat
 /** Emails of active super admins, across all tenants (AI budget alerts, spec §6.8). */
 export const superAdminEmails = (): Promise<string[]> => repo.findActiveEmailsByRole('super_admin');
 
+/** Emails of every active content admin and super admin (question-request notifications). */
+export const adminEmails = async (): Promise<string[]> => [
+  ...new Set([
+    ...(await repo.findActiveEmailsByRole('content_admin')),
+    ...(await repo.findActiveEmailsByRole('super_admin')),
+  ]),
+];
+
+/** One user's email (any tenant), or null. */
+export const getUserEmail = async (id: string): Promise<string | null> => repo.findUserEmailGlobal(id);
+
 /** id → full name for many users (for showing "who did it" in other modules). */
 export const getUserNames = (ids: string[]): Promise<Map<string, string>> =>
   repo.findUserNamesGlobal([...new Set(ids)]);

@@ -32,8 +32,18 @@ export const PlanBody = z
       .enum(['random_per_student', 'fixed'])
       .default('fixed')
       .openapi({ description: 'random_per_student needs count × POOL_MULTIPLIER in the bank (spec §6.4)' }),
-    /** 'on_demand' (default) or 'seed'. Seed jobs need the `ai.seed` permission. */
-    kind: z.enum(GENERATION_JOB_KINDS).default('on_demand').openapi({ description: 'seed needs ai.seed' }),
+    /** 'on_demand' (default), 'seed' or 'exact'. Seed and exact jobs need the `ai.seed` permission. */
+    kind: z
+      .enum(GENERATION_JOB_KINDS)
+      .default('on_demand')
+      .openapi({ description: 'seed / exact need ai.seed. exact = generate exactly `count` new questions' }),
+    /** exact jobs: false = stop at `count` saved; true = keep going until `count` are AI-verified. */
+    untilVerified: z
+      .boolean()
+      .default(false)
+      .openapi({ description: 'exact only: keep generating until `count` questions are AI-verified' }),
+    /** The question request this job fulfils (optional, exact jobs). */
+    requestId: z.uuid().optional(),
   })
   .openapi('GenerationPlanBody');
 export type PlanBody = z.infer<typeof PlanBody>;
@@ -67,8 +77,12 @@ export const GenerationJobDto = z
     subtopicId: z.uuid(),
     language: z.enum(LANGUAGES),
     difficulty: z.number().int(),
-    /** 'on_demand' | 'seed'. */
+    /** 'on_demand' | 'seed' | 'exact'. */
     kind: z.enum(GENERATION_JOB_KINDS),
+    /** exact jobs: keep generating until targetCount are AI-verified. */
+    untilVerified: z.boolean(),
+    /** The question request this job fulfils, else null. */
+    requestId: z.uuid().nullable(),
     /** queued | running | paused | completed | partially_completed | failed | cancelled. */
     status: z.enum(GENERATION_JOB_STATUSES),
     /** User who started the job. */
@@ -85,6 +99,10 @@ export const GenerationJobDto = z
       .number()
       .int()
       .openapi({ description: 'Saved but needs_review (verifier disagreed/unsure)' }),
+    publishedCount: z
+      .number()
+      .int()
+      .openapi({ description: 'exact jobs: AI-verified and published straight away' }),
     /** e.g. { near_dup: 3, banned_phrase: 1 }. */
     rejectionCounts: z.record(z.string(), z.number()).openapi({ description: 'Dropped items by reason' }),
     /** AI cost of this job so far, in USD. */

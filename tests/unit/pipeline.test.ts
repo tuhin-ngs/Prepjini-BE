@@ -38,6 +38,24 @@ const gap = (over: Partial<GapInput>) =>
     ...over,
   });
 
+// Admin exact-N jobs: the admin's number is generated as is, whatever the bank holds.
+describe('computeGap: exact jobs', () => {
+  it('ignores the bank: target = count even when the bank already has enough', () => {
+    expect(gap({ kind: 'exact', requestedCount: 7, available: 500 })).toEqual({
+      action: 'generate',
+      available: 500,
+      needed: 7,
+      target: 7,
+    });
+  });
+  it('no batch rounding and no pool multiplier', () => {
+    expect(gap({ kind: 'exact', requestedCount: 13, mode: 'random_per_student' })).toMatchObject({ target: 13 });
+  });
+  it('capped at the seed limit (200)', () => {
+    expect(gap({ kind: 'exact', requestedCount: 500 })).toMatchObject({ target: 200 });
+  });
+});
+
 // Spec §6.4: count what the bank has first; the AI only fills the measured shortfall, rounded
 // up to MIN_BATCH and capped, so we never pay for questions we already have.
 describe('planner gap maths (spec §6.4)', () => {

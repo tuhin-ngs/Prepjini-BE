@@ -9,6 +9,7 @@ import type { RetryOptions } from '../../../ai/retry';
 import type { AiProvider } from '../../../shared/enums';
 import type { GeneratedItem } from '../../questionbank/service';
 import * as questionbank from '../../questionbank/service';
+import * as requests from '../../requests/service';
 import * as taxonomy from '../../taxonomy/service';
 import { isBudgetExhausted, istDate, nextIstMidnight } from '../budget';
 import { publishProgress, publishWriting } from '../events';
@@ -91,10 +92,22 @@ export const mapLimit = async <T, R>(items: T[], limit: number, fn: (x: T, i: nu
   return out;
 };
 
+/** Verifier model stored in a question's verification JSON (crash recovery), or null. */
+const verifierModelOf = async (questionId: string): Promise<string | null> => {
+  const v = await questionbank.getVerification(questionId);
+  return typeof v?.model === 'string' ? v.model : null;
+};
+
 /** Add `by` (default 1) to counts[reason]; zero/negative is ignored so no empty keys appear. */
 const bump = (counts: Record<string, number>, reason: string, by = 1) => {
   if (by > 0) counts[reason] = (counts[reason] ?? 0) + by;
 };
+
+/**
+ * exact jobs with untilVerified: stop once this many × N questions were saved, even if fewer than N
+ * passed AI verification, so a bucket the verifier keeps failing cannot burn the daily budget.
+ */
+export const UNTIL_VERIFIED_SAVE_FACTOR = 3;
 
 /** How one run of runGenerationJob ended ('skipped' = nothing to do for this run). */
 type Outcome = 'completed' | 'partially_completed' | 'paused' | 'cancelled' | 'skipped';
@@ -145,10 +158,16 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
   const genModel = () => generator.provider; // provider name for aiModel fallback
   // Running totals, starting from what earlier runs saved. baseCost = cost of earlier runs;
   // this run's cost (totals.costUsdMicros) is added on top when saving.
+  // exact jobs (admin: exactly N new questions): AI-verified items are published at once.
+  // untilVerified = the target counts published items, not saved ones.
+  const exact = job.kind === 'exact';
+  const untilVerified = exact && job.untilVerified;
+  const maxSaved = untilVerified ? job.targetCount * UNTIL_VERIFIED_SAVE_FACTOR : Infinity;
   const counters = {
     produced: job.producedCount,
     accepted: job.acceptedCount,
     flagged: job.flaggedCount,
+    published: job.publishedCount ?? 0,
     rejections: { ...(job.rejectionCounts ?? {}) } as Record<string, number>,
     baseCost: Number(job.costUsdMicros ?? 0),
   };
@@ -156,7 +175,7 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
   /** Boxed end-of-run summary for the trace (outcome + all counters + this run's AI usage). */
   const traceSummary = (outcome: string, extra: string[] = []) =>
     trace.summary(outcome, [
-      `target=${job.targetCount}  produced=${counters.produced}  accepted=${counters.accepted}  flagged=${counters.flagged}  batches(this run)=${batchNo}`,
+      `target=${job.targetCount}  produced=${counters.produced}  accepted=${counters.accepted}  flagged=${counters.flagged}  published=${counters.published}  batches(this run)=${batchNo}`,
       `rejections: ${fmtCounts(counters.rejections)}`,
       `ai (this run): calls=${totals.calls} failed=${totals.failedCalls} cost=${fmtUsd(totals.costUsdMicros)}  | job total cost=${fmtUsd(counters.baseCost + totals.costUsdMicros)}`,
       ...extra,
@@ -172,6 +191,7 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
       producedCount: counters.produced,
       acceptedCount: counters.accepted,
       flaggedCount: counters.flagged,
+      publishedCount: counters.published,
       rejectionCounts: counters.rejections,
       costUsdMicros: counters.baseCost + totals.costUsdMicros,
       ...extra,
@@ -278,6 +298,12 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
     const v = await verifyOne(q.stem, q.options, q.keyIndex, 'R');
     await questionbank.setVerification(id, v.json as unknown as Record<string, unknown>, v.status);
   }
+  // exact jobs: AI-verified items not yet published (crash between verify and publish)
+  if (exact) {
+    for (const id of await questionbank.listByJob(jobId, 'auto_verified')) {
+      await questionbank.publishAiVerified(id, (await verifierModelOf(id)) ?? generator.provider);
+    }
+  }
   // Rebuild accepted/flagged from the questions actually saved for this job. The job row's
   // counters are written only after a whole batch is done (step 5), so a crash between
   // "batch saved to the bank" and "counters saved" left them too low; without this the job
@@ -286,6 +312,9 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
   const saved = await questionbank.jobQuestionStats(jobId);
   counters.accepted = Math.max(counters.accepted, saved.total);
   counters.flagged = Math.max(counters.flagged, saved.flagged);
+  counters.published = Math.max(counters.published, saved.published);
+  /** What the target counts: published (AI-verified) items for untilVerified jobs, else saved items. */
+  const progress = () => (untilVerified ? counters.published : counters.accepted);
 
   // State for this run only: embeddings and content hashes of items kept so far (to catch
   // duplicates inside the job before they reach the DB), and the saturation streak.
@@ -294,7 +323,14 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
   let lowStreak = 0;
 
   // ---- 5. batch loop
-  while (counters.accepted < job.targetCount) {
+  while (progress() < job.targetCount) {
+    if (counters.accepted >= maxSaved) {
+      trace.event(
+        '⏹',
+        `safety stop: ${counters.accepted} saved but only ${counters.published}/${job.targetCount} AI-verified`,
+      );
+      break;
+    }
     // cancel check before every batch (cancelJob only changes the row; the worker sees it here)
     const now = await repo.findJob(jobId);
     if (!now || now.status === 'cancelled') {
@@ -314,10 +350,10 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
 
     // ask for at most batchSize, never more than still missing; up to 30 existing stems are
     // sent to the model as "do not repeat these"
-    const want = Math.min(batchSize, job.targetCount - counters.accepted);
+    const want = Math.min(batchSize, job.targetCount - progress());
     const avoidStems = await questionbank.listStemsForAvoid(bucket, 30);
     batchNo++;
-    trace.batchStart(batchNo, want, counters.accepted, job.targetCount);
+    trace.batchStart(batchNo, want, progress(), job.targetCount);
     trace.step(
       'generate',
       `asking ${generator.provider} for ${want} question(s) (avoid list: ${avoidStems.length} stems)`,
@@ -443,6 +479,12 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
             );
             continue;
           }
+          // exact jobs never save more than asked for in this batch (a model may return extra)
+          if (exact && kept.length >= want) {
+            bump(counters.rejections, 'over_count');
+            trace.question(label, item.stem, 'dropped: batch already has the requested number');
+            continue;
+          }
           jobVectors.push(v);
           kept.push({ item, vector: v, label });
           trace.question(
@@ -488,7 +530,10 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
           const v = verdicts[index]! as { status: 'auto_verified' | 'needs_review'; json: VerificationJson };
           await questionbank.setVerification(id, v.json as unknown as Record<string, unknown>, v.status);
           if (v.status === 'needs_review') counters.flagged++;
-          else auto++;
+          else {
+            auto++;
+            if (exact && (await questionbank.publishAiVerified(id, v.json.model))) counters.published++;
+          }
           trace.question(
             kept[index]!.label,
             kept[index]!.item.stem,
@@ -522,7 +567,7 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
     await refreshLock(bucket, jobId);
     lowStreak = inserted < minNew ? lowStreak + 1 : 0;
     trace.batchEnd(
-      `+${inserted} saved, accepted ${counters.accepted}/${job.targetCount}, flagged ${counters.flagged}  | cost so far ${fmtUsd(counters.baseCost + totals.costUsdMicros)}  | low-yield streak ${lowStreak}/${SATURATION_BATCHES}`,
+      `+${inserted} saved, accepted ${counters.accepted}, published ${counters.published}, target ${job.targetCount}, flagged ${counters.flagged}  | cost so far ${fmtUsd(counters.baseCost + totals.costUsdMicros)}  | low-yield streak ${lowStreak}/${SATURATION_BATCHES}`,
     );
     if (lowStreak >= SATURATION_BATCHES) {
       trace.event(
@@ -534,11 +579,12 @@ export const runGenerationJob = async (jobId: string, opts: RunOptions = {}): Pr
   }
 
   // ---- 6. finish: conditional on `running`, so a cancel that just happened is not overwritten
-  const outcome: Outcome = counters.accepted >= job.targetCount ? 'completed' : 'partially_completed';
+  const outcome: Outcome = progress() >= job.targetCount ? 'completed' : 'partially_completed';
   await repo.transitionJob(jobId, ['running'], { status: outcome, finishedAt: new Date() });
   await save();
   await releaseLock(bucket, jobId);
   await invalidatePoolCache(bucket);
+  await requests.onJobFinished(jobId);
   traceSummary(outcome);
   return outcome;
 };
@@ -562,6 +608,7 @@ export const failJob = async (jobId: string, message: string) => {
   await invalidatePoolCache(bucket);
   const fresh = await repo.findJob(jobId);
   if (fresh) await publishProgress(toJobDto(fresh));
+  await requests.onJobFinished(jobId);
 };
 
 /**

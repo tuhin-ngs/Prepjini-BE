@@ -23,8 +23,11 @@ export interface GapInput {
   available: number;
   /** Paper selection mode (see SelectionMode). Ignored for seed jobs. */
   mode: SelectionMode;
-  /** 'on_demand' = a teacher/admin needs questions now; 'seed' = an admin pre-fills the bank. */
-  kind: 'on_demand' | 'seed';
+  /**
+   * 'on_demand' = questions needed now; 'seed' = an admin pre-fills the bank;
+   * 'exact' = an admin wants exactly requestedCount NEW questions (the bank is not consulted).
+   */
+  kind: 'on_demand' | 'seed' | 'exact';
   /** POOL_MULTIPLIER setting (≥ 1, default 2): pool size factor for random_per_student papers. */
   poolMultiplier: number;
   /** MIN_BATCH setting (default 10): the shortfall is rounded up to a multiple of this. */
@@ -72,6 +75,11 @@ export const roundUp = (n: number, step: number) => Math.ceil(n / step) * step;
  * → target = 30.
  */
 export const computeGap = (i: GapInput): GapResult => {
+  // exact: the admin decides the number; never use_bank, no rounding, capped like seed jobs
+  if (i.kind === 'exact') {
+    const target = Math.min(Math.max(1, i.requestedCount), i.seedMaxJobSize);
+    return { action: 'generate', available: i.available, needed: target, target };
+  }
   // 1. how many questions the bank must hold
   const needed =
     i.kind === 'seed'

@@ -121,8 +121,11 @@ export type AiProvider = (typeof AI_PROVIDERS)[number];
 export const AI_PURPOSES = ['generate', 'verify', 'embed'] as const;
 export type AiPurpose = (typeof AI_PURPOSES)[number];
 
-/** on_demand = a teacher/admin asked for questions; seed = admin pre-fills the bank (needs ai.seed). */
-export const GENERATION_JOB_KINDS = ['on_demand', 'seed'] as const;
+/**
+ * on_demand = a user asked for questions (bank shortfall only); seed = admin pre-fills the bank;
+ * exact = admin asks for exactly N new questions regardless of the bank (needs ai.seed).
+ */
+export const GENERATION_JOB_KINDS = ['on_demand', 'seed', 'exact'] as const;
 export type GenerationJobKind = (typeof GENERATION_JOB_KINDS)[number];
 
 /** Spec §5.4 statuses + `paused` (budget pause/resume, AI-plan §10). */

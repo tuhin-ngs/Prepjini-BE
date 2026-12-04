@@ -19,6 +19,9 @@ import {
   TAXONOMY_LEVELS,
   TAXONOMY_STATUSES,
   USER_STATUSES,
+  VERIFIED_VIA,
+  QUESTION_REQUEST_STATUSES,
+  PAPER_STATUSES,
   sqlList,
 } from '../../src/shared/enums';
 
@@ -36,6 +39,9 @@ describe('bootstrap.sql CHECK lists match src/shared/enums.ts', () => {
     ['questions.bloom_level', `bloom_level IN (${sqlList(BLOOM_LEVELS)})`],
     ['questions.source', `source IN (${sqlList(QUESTION_SOURCES)})`],
     ['questions.status', `status IN (${sqlList(QUESTION_STATUSES)})`],
+    ['question_papers.status', `status IN (${sqlList(PAPER_STATUSES)})`],
+    ['question_requests.status', `status IN (${sqlList(QUESTION_REQUEST_STATUSES)})`],
+    ['questions.verified_via', `verified_via IN (${sqlList(VERIFIED_VIA)})`],
     ['question_reviews.action', `action IN (${sqlList(REVIEW_ACTIONS)})`],
     ['question_reports.reason', `reason IN (${sqlList(REPORT_REASONS)})`],
     ['question_reports.status', `status IN (${sqlList(REPORT_STATUSES)})`],
