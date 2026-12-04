@@ -2,6 +2,7 @@ import { Op, QueryTypes, type CreationAttributes, type Transaction } from 'seque
 import { sequelize } from '../../config/db.config';
 import type { TaxonomyLevel, TaxonomyStatus } from '../../shared/enums';
 import { TaxonomyNode } from './models/taxonomyNode.model';
+import { TaxonomyNodeTranslation } from './models/taxonomyNodeTranslation.model';
 
 /**
  * Taxonomy repository.
@@ -160,11 +161,50 @@ export const searchIds = async (q: string, level: TaxonomyLevel | undefined, lim
   const rows = await sequelize.query<{ id: string }>(
     `SELECT id FROM taxonomy_nodes
       WHERE status = 'active'
-        AND (name ILIKE :like OR name_hi ILIKE :like OR name % :q)
+        AND (name ILIKE :like OR name % :q
+             OR EXISTS (SELECT 1 FROM taxonomy_node_translations tr
+                         WHERE tr.node_id = taxonomy_nodes.id AND tr.name ILIKE :like))
         ${level ? 'AND level = :level' : ''}
       ORDER BY (lower(name) = lower(:q)) DESC, similarity(name, :q) DESC, nlevel(path), name
       LIMIT :limit`,
     { replacements: { q, like, level: level ?? null, limit }, type: QueryTypes.SELECT },
   );
   return rows.map((r) => r.id);
+};
+
+// ---------------------------------------------------------------- translations
+export type TranslationMap = Map<string, Record<string, string>>;
+
+/** Translated names grouped by node id. Without `nodeIds`, the whole (small) table is loaded. */
+export const findTranslations = async (nodeIds?: readonly string[], t?: Transaction): Promise<TranslationMap> => {
+  if (nodeIds && !nodeIds.length) return new Map();
+  const rows = await TaxonomyNodeTranslation.findAll({
+    where: nodeIds ? { nodeId: [...nodeIds] } : {},
+    attributes: ['nodeId', 'locale', 'name'],
+    transaction: t,
+  });
+  const out: TranslationMap = new Map();
+  for (const r of rows) (out.get(r.nodeId) ?? out.set(r.nodeId, {}).get(r.nodeId)!)[r.locale] = r.name;
+  return out;
+};
+
+/** Set (upsert) or remove (null) the translated name of a node per locale. */
+export const setTranslations = async (
+  nodeId: string,
+  changes: Readonly<Record<string, string | null>>,
+  t: Transaction,
+) => {
+  for (const [locale, name] of Object.entries(changes)) {
+    if (name === null) {
+      await TaxonomyNodeTranslation.destroy({ where: { nodeId, locale }, transaction: t });
+      continue;
+    }
+    await sequelize.query(
+      `INSERT INTO taxonomy_node_translations (id, node_id, locale, name)
+       VALUES (pj_uuidv7(), :nodeId, :locale, :name)
+       ON CONFLICT (node_id, locale) DO UPDATE SET name = EXCLUDED.name, updated_at = now()
+        WHERE taxonomy_node_translations.name IS DISTINCT FROM EXCLUDED.name`,
+      { replacements: { nodeId, locale, name }, transaction: t },
+    );
+  }
 };

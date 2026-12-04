@@ -18,13 +18,14 @@ import { normalizeGrades, unionGrades } from '../src/modules/taxonomy/grades';
 import { slugify } from '../src/modules/taxonomy/slug';
 import { invalidateTreeCache } from '../src/modules/taxonomy/service';
 import { closeRedis, connectRedis } from '../src/config/redis';
-import type { Language, TaxonomyLevel } from '../src/shared/enums';
+import type { Language, TaxonomyLevel, TranslationLocale } from '../src/shared/enums';
 
 const { Tenant, User, TaxonomyNode } = models;
 
 interface SeedNode {
   name: string;
-  nameHi?: string;
+  /** Name per UI locale other than English, e.g. { hi: 'गणित' }. */
+  translations?: Partial<Record<TranslationLocale, string>>;
   description?: string;
   /** Chapters only. Topics/subtopics copy their chapter's; a subject gets the union of its chapters. */
   grades?: number[];
@@ -39,29 +40,29 @@ const LEVELS: TaxonomyLevel[] = ['subject', 'chapter', 'topic', 'subtopic'];
 const TAXONOMY: SeedNode[] = [
   {
     name: 'Maths',
-    nameHi: 'गणित',
+    translations: { hi: 'गणित' },
     boards: ['CBSE', 'ICSE'],
     exams: ['PSAT89', 'JEE_MAIN'],
     languages: ['en', 'hi'],
     children: [
       {
         name: 'Trigonometry',
-        nameHi: 'त्रिकोणमिति',
+        translations: { hi: 'त्रिकोणमिति' },
         grades: [10],
         children: [
           {
             name: 'Heights and distances',
-            nameHi: 'ऊँचाई और दूरी',
+            translations: { hi: 'ऊँचाई और दूरी' },
             children: [
               {
                 name: 'Angle of elevation',
-                nameHi: 'उन्नयन कोण',
+                translations: { hi: 'उन्नयन कोण' },
                 description:
                   'Use the angle of elevation and trigonometric ratios (mainly tan) to find heights and distances of objects such as towers, trees and buildings.',
               },
               {
                 name: 'Angle of depression',
-                nameHi: 'अवनमन कोण',
+                translations: { hi: 'अवनमन कोण' },
                 description:
                   'Recognise that the angle of depression equals the alternate angle of elevation, and solve height and distance problems seen from a height.',
               },
@@ -97,22 +98,22 @@ const TAXONOMY: SeedNode[] = [
   },
   {
     name: 'Hindi',
-    nameHi: 'हिन्दी',
+    translations: { hi: 'हिन्दी' },
     boards: ['CBSE'],
     languages: ['hi'],
     children: [
       {
         name: 'Grammar',
-        nameHi: 'व्याकरण',
+        translations: { hi: 'व्याकरण' },
         grades: [6, 7, 8, 9, 10],
         children: [
           {
             name: 'Sandhi',
-            nameHi: 'संधि',
+            translations: { hi: 'संधि' },
             children: [
               {
                 name: 'Swar sandhi',
-                nameHi: 'स्वर संधि',
+                translations: { hi: 'स्वर संधि' },
                 description: 'स्वर संधि के भेद (दीर्घ, गुण, वृद्धि, यण, अयादि) पहचानना और संधि-विच्छेद करना।',
               },
             ],
@@ -165,7 +166,6 @@ const upsertNode = async (
         parentId: parent?.id ?? null,
         level,
         name: node.name,
-        nameHi: node.nameHi ?? null,
         slug,
         path: parent ? `${parent.path}.${slug}` : slug,
         description: node.description ?? null,
@@ -176,6 +176,14 @@ const upsertNode = async (
       { transaction: t },
     );
     counts.created++;
+  }
+  // Add missing translations only, so an admin's later edits are kept.
+  for (const [locale, name] of Object.entries(node.translations ?? {})) {
+    await sequelize.query(
+      `INSERT INTO taxonomy_node_translations (id, node_id, locale, name)
+       VALUES (pj_uuidv7(), :nodeId, :locale, :name) ON CONFLICT (node_id, locale) DO NOTHING`,
+      { replacements: { nodeId: row.id, locale, name }, transaction: t },
+    );
   }
 
   const children: InstanceType<typeof TaxonomyNode>[] = [];

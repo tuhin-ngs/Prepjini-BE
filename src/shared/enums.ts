@@ -7,6 +7,15 @@ export type Role = (typeof ROLES)[number];
 export const LANGUAGES = ['en', 'hi', 'sa'] as const;
 export type Language = (typeof LANGUAGES)[number];
 
+/**
+ * UI languages other than English that syllabus names can be translated into
+ * (taxonomy_node_translations.locale). English is taxonomy_nodes.name. Add a locale here when the
+ * FE adds that UI language (Prepjini-FE src/i18n/config.ts). This is separate from LANGUAGES,
+ * which is the language a question is written in.
+ */
+export const TRANSLATION_LOCALES = ['hi'] as const;
+export type TranslationLocale = (typeof TRANSLATION_LOCALES)[number];
+
 export const USER_STATUSES = ['active', 'suspended', 'deleted'] as const;
 export type UserStatus = (typeof USER_STATUSES)[number];
 

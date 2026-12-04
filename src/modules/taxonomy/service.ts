@@ -34,7 +34,8 @@ import { breadcrumbOf, filterTree, orderTree, pathLabelOf } from './tree';
  * The active tree is cached in Redis as one key and filtered in memory per request.
  */
 
-const CACHE_KEY = 'taxonomy:active:v1';
+// v2: nodes carry `translations` (was nameHi)
+const CACHE_KEY = 'taxonomy:active:v2';
 const CACHE_TTL_SEC = 60 * 60;
 
 const levelIndex = (level: TaxonomyLevel) => TAXONOMY_LEVELS.indexOf(level);
@@ -44,12 +45,12 @@ const parentLevel = (level: TaxonomyLevel): TaxonomyLevel | null =>
   TAXONOMY_LEVELS[levelIndex(level) - 1] ?? null;
 
 // ---------------------------------------------------------------- mapping
-export const toNodeDto = (n: TaxonomyNode): TaxonomyNodeDto => ({
+export const toNodeDto = (n: TaxonomyNode, translations: Record<string, string> = {}): TaxonomyNodeDto => ({
   id: n.id,
   parentId: n.parentId,
   level: n.level,
   name: n.name,
-  nameHi: n.nameHi ?? null,
+  translations,
   slug: n.slug,
   path: n.path,
   description: n.description ?? null,
@@ -63,6 +64,19 @@ export const toNodeDto = (n: TaxonomyNode): TaxonomyNodeDto => ({
   updatedAt: n.updatedAt.toISOString(),
 });
 
+/** Map nodes to DTOs with their translations (all of them when `all`, else just these nodes'). */
+const toDtos = async (nodes: readonly TaxonomyNode[], opts: { all?: boolean; t?: Transaction } = {}) => {
+  const tr = await repo.findTranslations(opts.all ? undefined : nodes.map((n) => n.id), opts.t);
+  return nodes.map((n) => toNodeDto(n, tr.get(n.id)));
+};
+
+/** Request body translations → changes for repo.setTranslations ("" means remove). */
+const translationChanges = (input: Partial<Record<string, string | null>> | undefined) => {
+  const out: Record<string, string | null> = {};
+  for (const [locale, v] of Object.entries(input ?? {})) if (v !== undefined) out[locale] = v ? v : null;
+  return out;
+};
+
 const withBreadcrumb = (
   node: TaxonomyNodeDto,
   byId: ReadonlyMap<string, TaxonomyNodeDto>,
@@ -74,7 +88,7 @@ const withBreadcrumb = (
 // ---------------------------------------------------------------- reads
 const getActiveNodes = () =>
   getOrSetJson(CACHE_KEY, CACHE_TTL_SEC, async () =>
-    orderTree((await repo.listByStatus('active')).map(toNodeDto)),
+    orderTree(await toDtos(await repo.listByStatus('active'), { all: true })),
   );
 
 /** Drop the cached tree (also used by the seeder after it writes nodes). */
@@ -84,7 +98,7 @@ const invalidateTree = invalidateTreeCache;
 /** GET /taxonomy/tree: flat, ordered, filtered. includeArchived needs taxonomy.manage (checked by caller). */
 export const getTree = async (query: TreeQuery) => {
   const nodes = query.includeArchived
-    ? orderTree((await repo.listAll()).map(toNodeDto))
+    ? orderTree(await toDtos(await repo.listAll(), { all: true }))
     : await getActiveNodes();
   return { nodes: filterTree(nodes, query) };
 };
@@ -101,8 +115,9 @@ export const search = async ({ q, level, limit }: SearchQuery) => {
 export const getNode = async (id: string, canManage: boolean): Promise<TaxonomyNodeDetailDto> => {
   const node = await repo.findById(id);
   if (!node || (node.status !== 'active' && !canManage)) throw notFound('Taxonomy node not found');
-  const chain = (await repo.findAncestorsOrSelf(node.path)).map(toNodeDto);
-  return withBreadcrumb(toNodeDto(node), new Map(chain.map((n) => [n.id, n])));
+  const chain = await toDtos(await repo.findAncestorsOrSelf(node.path));
+  const byId = new Map(chain.map((n) => [n.id, n]));
+  return withBreadcrumb(byId.get(node.id)!, byId);
 };
 
 // ---------------------------------------------------------------- for other modules
@@ -133,7 +148,7 @@ export const getSubtopicContext = async (subtopicId: string): Promise<SubtopicCo
     chapter: nameAt('chapter'),
     topic: nameAt('topic'),
     subtopic: node.name,
-    pathLabel: pathLabelOf(chain.map((n) => ({ id: n.id, name: n.name, level: n.level }))),
+    pathLabel: pathLabelOf(chain),
     description: node.description ?? null,
     grades: node.grades,
     boards: node.boards,
@@ -234,7 +249,6 @@ export const createNode = async (ctx: Ctx, body: CreateNodeBody): Promise<Taxono
         parentId,
         level,
         name: body.name,
-        nameHi: body.nameHi ?? null,
         slug,
         path: parent ? `${parent.path}.${slug}` : slug,
         description: body.description ?? null,
@@ -249,9 +263,13 @@ export const createNode = async (ctx: Ctx, body: CreateNodeBody): Promise<Taxono
     );
     if (body.sortOrder !== undefined) await placeAmongSiblings(parentId, node.id, body.sortOrder, t);
     if (level === 'chapter') await repo.recomputeSubjectGrades(parentId!, t);
+    const translations = Object.fromEntries(
+      Object.entries(translationChanges(body.translations)).filter(([, v]) => v !== null),
+    );
+    if (Object.keys(translations).length) await repo.setTranslations(node.id, translations, t);
 
     await node.reload({ transaction: t });
-    const dto = toNodeDto(node);
+    const [dto] = await toDtos([node], { t });
     await audit.record(ctx, 'taxonomy.create', 'taxonomy_node', node.id, null, dto, { transaction: t });
     return dto;
   });
@@ -270,7 +288,7 @@ export const updateNode = async (ctx: Ctx, id: string, body: UpdateNodeBody): Pr
   const updated = await sequelize.transaction(async (t) => {
     const node = await repo.findByIdForUpdate(id, t);
     if (!node) throw notFound('Taxonomy node not found');
-    const before = toNodeDto(node);
+    const [before] = await toDtos([node], { t });
     const changes: string[] = [];
     const subjectsToRecompute: (string | null)[] = [];
 
@@ -331,17 +349,16 @@ export const updateNode = async (ctx: Ctx, id: string, body: UpdateNodeBody): Pr
     }
 
     // ---- plain fields
-    const fields: Partial<Pick<TaxonomyNode, 'nameHi' | 'description' | 'boards' | 'exams' | 'languages'>> =
-      {};
-    if (body.nameHi !== undefined) fields.nameHi = body.nameHi;
+    const fields: Partial<Pick<TaxonomyNode, 'description' | 'boards' | 'exams' | 'languages'>> = {};
     if (body.description !== undefined) fields.description = body.description;
     if (body.boards !== undefined) fields.boards = body.boards;
     if (body.exams !== undefined) fields.exams = body.exams;
     if (body.languages !== undefined) fields.languages = body.languages;
-    if (Object.keys(fields).length) {
-      await node.update(fields, { transaction: t });
-      changes.push('edit');
-    }
+    const trChanges = translationChanges(body.translations);
+    const trChanged = Object.entries(trChanges).some(([locale, v]) => (before.translations[locale] ?? null) !== v);
+    if (trChanged) await repo.setTranslations(node.id, trChanges, t);
+    if (Object.keys(fields).length) await node.update(fields, { transaction: t });
+    if (Object.keys(fields).length || trChanged) changes.push('edit');
 
     // ---- grades (chapters only)
     if (body.grades !== undefined) {
@@ -370,7 +387,7 @@ export const updateNode = async (ctx: Ctx, id: string, body: UpdateNodeBody): Pr
 
     await applyGradeRules(node.path, subjectsToRecompute, t);
     await node.reload({ transaction: t });
-    const after = toNodeDto(node);
+    const [after] = await toDtos([node], { t });
     if (changes.length) {
       const action = changes.length === 1 ? `taxonomy.${changes[0]}` : 'taxonomy.update';
       await audit.record(

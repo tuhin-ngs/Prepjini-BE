@@ -168,6 +168,27 @@ describe('tree, search, node', () => {
     });
   });
 
+  it('translations: set on create, edited/removed on update, returned in tree and searchable', async () => {
+    const sub = await TaxonomyNode.findOne({ where: { name: 'Angle of elevation' } });
+    let res = await admin.patch(`${API}/nodes/${sub!.id}`).send({ translations: { hi: 'उन्नयन कोण' } });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.payload.translations).toEqual({ hi: 'उन्नयन कोण' });
+
+    const tree = await teacher.get(`${API}/tree`);
+    expect(tree.body.payload.nodes.find((n: { id: string }) => n.id === sub!.id).translations).toEqual({
+      hi: 'उन्नयन कोण',
+    });
+
+    const hit = await teacher.get(`${API}/search?q=${encodeURIComponent('उन्नयन')}`);
+    expect(hit.body.payload.items.map((n: { id: string }) => n.id)).toContain(sub!.id);
+
+    res = await admin.patch(`${API}/nodes/${sub!.id}`).send({ translations: { hi: null } });
+    expect(res.body.payload.translations).toEqual({});
+
+    // unsupported locale → 400
+    expect((await admin.patch(`${API}/nodes/${sub!.id}`).send({ translations: { xx: 'a' } })).status).toBe(400);
+  });
+
   it('GET /nodes/:id returns the breadcrumb', async () => {
     const sub = await TaxonomyNode.findOne({ where: { name: 'Angle of elevation' } });
     const res = await teacher.get(`${API}/nodes/${sub!.id}`);

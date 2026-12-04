@@ -31,6 +31,11 @@ export class TaxonomyNode extends Model<
   declare parentId: string | null;
   declare level: TaxonomyLevel;
   declare name: string;
+  /**
+   * @deprecated Replaced by taxonomy_node_translations (locale 'hi'). bootstrap.sql copied the
+   * values there; this is still declared only so sync({alter}) doesn't drop the column before that
+   * copy has run everywhere. Don't read or write it. Remove it in a follow-up.
+   */
   declare nameHi: CreationOptional<string | null>;
   declare slug: string;
   declare path: string;

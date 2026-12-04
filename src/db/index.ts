@@ -8,6 +8,7 @@ import { logger } from '../config/logger';
 import { Tenant } from '../modules/identity/models/tenant.model';
 import { User } from '../modules/identity/models/user.model';
 import { TaxonomyNode } from '../modules/taxonomy/models/taxonomyNode.model';
+import { TaxonomyNodeTranslation } from '../modules/taxonomy/models/taxonomyNodeTranslation.model';
 import { Question } from '../modules/questionbank/models/question.model';
 import { QuestionOption } from '../modules/questionbank/models/questionOption.model';
 import { QuestionReport, QuestionReview } from '../modules/questionbank/models/questionReview.model';
@@ -25,6 +26,7 @@ export const models = {
   Tenant,
   User,
   TaxonomyNode,
+  TaxonomyNodeTranslation,
   Question,
   QuestionOption,
   QuestionReview,
@@ -45,6 +47,8 @@ const defineAssociations = () => {
 
   TaxonomyNode.belongsTo(TaxonomyNode, { foreignKey: 'parentId', as: 'parent' });
   TaxonomyNode.hasMany(TaxonomyNode, { foreignKey: 'parentId', as: 'children' });
+  TaxonomyNode.hasMany(TaxonomyNodeTranslation, { foreignKey: 'nodeId', as: 'translations', onDelete: 'CASCADE' });
+  TaxonomyNodeTranslation.belongsTo(TaxonomyNode, { foreignKey: 'nodeId', as: 'node' });
 
   Question.belongsTo(TaxonomyNode, { foreignKey: 'subtopicId', as: 'subtopic' });
   Question.hasMany(QuestionOption, { foreignKey: 'questionId', as: 'options', onDelete: 'CASCADE' });

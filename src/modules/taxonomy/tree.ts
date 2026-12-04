@@ -81,18 +81,22 @@ export const filterTree = <T extends TreeNodeLike>(nodes: readonly T[], f: TreeF
 export interface Crumb {
   id: string;
   name: string;
+  translations: Record<string, string>;
   level: string;
 }
 
 /** Root-to-node list of names, e.g. Maths › Trigonometry › Heights and distances. */
-export const breadcrumbOf = <T extends TreeNodeLike>(node: T, byId: ReadonlyMap<string, T>): Crumb[] => {
+export const breadcrumbOf = <T extends TreeNodeLike & { translations?: Record<string, string> }>(
+  node: T,
+  byId: ReadonlyMap<string, T>,
+): Crumb[] => {
   const crumbs: Crumb[] = [];
   for (let cur: T | undefined = node; cur; cur = cur.parentId ? byId.get(cur.parentId) : undefined) {
-    crumbs.unshift({ id: cur.id, name: cur.name, level: cur.level });
+    crumbs.unshift({ id: cur.id, name: cur.name, translations: cur.translations ?? {}, level: cur.level });
   }
   return crumbs;
 };
 
 /** Separator in path labels: "Maths › Trigonometry". */
 export const PATH_SEPARATOR = ' › ';
-export const pathLabelOf = (crumbs: readonly Crumb[]) => crumbs.map((c) => c.name).join(PATH_SEPARATOR);
+export const pathLabelOf = (crumbs: readonly Pick<Crumb, 'name'>[]) => crumbs.map((c) => c.name).join(PATH_SEPARATOR);

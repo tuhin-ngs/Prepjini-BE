@@ -92,6 +92,27 @@ CREATE INDEX IF NOT EXISTS taxonomy_name_trgm ON taxonomy_nodes USING gin (name 
 CREATE INDEX IF NOT EXISTS taxonomy_grades_gin ON taxonomy_nodes USING gin (grades);
 CREATE INDEX IF NOT EXISTS taxonomy_parent_idx ON taxonomy_nodes (parent_id, sort_order);
 
+-- ---------- taxonomy_node_translations ----------
+-- Node names in UI languages other than English (English is taxonomy_nodes.name).
+-- One row per (node, locale), so adding a UI language adds rows, not columns.
+SELECT pj_add_check('taxonomy_node_translations', 'taxonomy_tr_locale_check', $c$locale ~ '^[a-z]{2}(-[A-Z]{2})?$' AND locale <> 'en'$c$);
+SELECT pj_add_check('taxonomy_node_translations', 'taxonomy_tr_name_check', $c$char_length(btrim(name)) BETWEEN 1 AND 120$c$);
+CREATE UNIQUE INDEX IF NOT EXISTS taxonomy_tr_node_locale_uq ON taxonomy_node_translations (node_id, locale);
+CREATE INDEX IF NOT EXISTS taxonomy_tr_name_trgm ON taxonomy_node_translations USING gin (name gin_trgm_ops);
+-- One-time move from the old taxonomy_nodes.name_hi column. It does nothing once the column is gone.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+              WHERE table_name = 'taxonomy_nodes' AND column_name = 'name_hi') THEN
+    INSERT INTO taxonomy_node_translations (id, node_id, locale, name)
+    SELECT pj_uuidv7(), id, 'hi', btrim(name_hi) FROM taxonomy_nodes
+     WHERE name_hi IS NOT NULL AND btrim(name_hi) <> ''
+    ON CONFLICT (node_id, locale) DO NOTHING;
+    -- Clear the copied names so a translation an admin later deletes is not copied back on the next boot.
+    UPDATE taxonomy_nodes SET name_hi = NULL WHERE name_hi IS NOT NULL;
+  END IF;
+END $$;
+
 -- ---------- questions ----------
 SELECT pj_add_check('questions', 'questions_language_check', $c$language IN ('en','hi','sa')$c$);
 SELECT pj_add_check('questions', 'questions_difficulty_check', $c$difficulty BETWEEN 1 AND 3$c$);
