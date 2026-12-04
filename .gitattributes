@@ -1,0 +1,10 @@
+# Store and check out text files with LF line endings on every machine (Windows included),
+# so Prettier and git never disagree about formatting because of CRLF conversion.
+* text=auto eol=lf
+
+# Binary files: never touch
+*.png binary
+*.jpg binary
+*.ico binary
+*.pdf binary
+*.docx binary

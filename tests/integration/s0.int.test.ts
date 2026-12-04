@@ -154,16 +154,63 @@ describe('auth', () => {
     expect(res.status).toBe(400);
   });
 
-  it('login is rate limited (10/min per IP)', async () => {
+  it('5 failed logins lock that email for 15 min, even with the right password', async () => {
+    await makeUser(platformTenantId, 'lockme@test.local', 'teacher');
+    const attempt = (password: string) =>
+      request(app).post('/api/v1/auth/login').send({ email: 'lockme@test.local', password });
+
+    for (let i = 0; i < 5; i++) expect((await attempt('wrong-password')).status).toBe(401);
+    const locked = await attempt(PASSWORD);
+    expect(locked.status).toBe(429);
+    expect(locked.body.code).toBe('RATE_LIMITED');
+    const retryAfter = Number(locked.headers['retry-after']);
+    expect(retryAfter).toBeGreaterThan(14 * 60);
+    expect(retryAfter).toBeLessThanOrEqual(15 * 60);
+    expect(locked.body.details.retryAfterSec).toBe(retryAfter);
+
+    // other accounts on the same IP are not affected
+    expect(
+      (
+        await request(app)
+          .post('/api/v1/auth/login')
+          .send({ email: 'teacher@test.local', password: PASSWORD })
+      ).status,
+    ).toBe(200);
+    await redis.flushdb(); // don't leak the lock into later tests
+  });
+
+  it('a successful login clears the failed-attempt count', async () => {
+    await makeUser(platformTenantId, 'resetme@test.local', 'teacher');
+    const attempt = (password: string) =>
+      request(app).post('/api/v1/auth/login').send({ email: 'resetme@test.local', password });
+
+    for (let i = 0; i < 4; i++) expect((await attempt('wrong-password')).status).toBe(401);
+    expect((await attempt(PASSWORD)).status).toBe(200);
+    for (let i = 0; i < 4; i++) expect((await attempt('wrong-password')).status).toBe(401); // not locked
+    await redis.flushdb();
+  });
+
+  it('unknown emails are locked the same way (no hint whether an account exists)', async () => {
+    const attempt = () =>
+      request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: 'nobody@test.local', password: 'wrong-password' });
+    for (let i = 0; i < 5; i++) expect((await attempt()).status).toBe(401);
+    expect((await attempt()).status).toBe(429);
+    await redis.flushdb();
+  });
+
+  it('login is limited to 100 requests per minute per IP', async () => {
+    // The window is the clock minute: start early in a minute so all 101 requests share one window.
+    const secInMinute = new Date().getSeconds();
+    if (secInMinute > 45) await new Promise((r) => setTimeout(r, (61 - secInMinute) * 1000));
+    // empty bodies: the IP limiter runs before validation, so each request counts but stays fast
     const statuses: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      statuses.push(
-        (await request(app).post('/api/v1/auth/login').send({ email: 'x@test.local', password: 'bad' }))
-          .status,
-      );
-    }
-    expect(statuses).toContain(429);
-    await redis.flushdb(); // don't leak the limit into later tests
+    for (let i = 0; i < 101; i++)
+      statuses.push((await request(app).post('/api/v1/auth/login').send({})).status);
+    expect(statuses.slice(0, 100).every((s) => s === 400)).toBe(true);
+    expect(statuses[100]).toBe(429);
+    await redis.flushdb();
   });
 });
 
