@@ -1,0 +1,73 @@
+name: Deploy Prepjini Backend (test)
+
+# Runs /home/ubuntu/deploy-be.sh on the test VM: git pull, pnpm install, build,
+# restart prepjini-be + prepjini-worker, health check. The script lives on the VM (not in this repo).
+#
+# GitHub repository secrets needed:
+#   VM_HOST, VM_USERNAME, VM_SSH_KEY (OpenSSH private key), MAIL_USERNAME, MAIL_PASSWORD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+# Never run two deploys on the VM at the same time; queue the next one instead of cancelling.
+concurrency:
+  group: deploy-be-test
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 🚀 Run deploy script on VM
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USERNAME }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          command_timeout: 15m
+          script: |
+            bash -lc "/home/ubuntu/deploy-be.sh"
+
+      - name: ✅ Send Success Email
+        if: success()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: ✅ Prepjini BE Deployment SUCCESS
+          to: gaurav.chaurasiya@ngspurs.com,abhilasha@ngspurs.com,rajesh@ngspurs.com,shivansh.garg@ngspurs.com
+          from: GitHub Actions
+          body: |
+            The deployment to the Prepjini test VM was successful!
+
+            Branch: ${{ github.ref_name }}
+            Commit: ${{ github.sha }}
+            Actor: ${{ github.actor }}
+
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+      - name: ❌ Send Failure Email
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: 🚨 Prepjini BE Deployment FAILED
+          to: gaurav.chaurasiya@ngspurs.com,shivansh.garg@ngspurs.com
+          from: GitHub Actions
+          body: |
+            WARNING: The deployment to the Prepjini test VM FAILED.
+
+            The deploy script stopped with an error (git pull, pnpm install, build, restart or health check).
+            If the health check failed, the services were restarted on the new build and need attention.
+
+            Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
